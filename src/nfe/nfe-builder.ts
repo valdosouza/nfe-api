@@ -41,6 +41,9 @@ export const VER_PROC = 'SETES-NFE-API-1.0'
 /** CFOP em que a rej. 600 não se aplica (remessa e retorno de demonstração, conserto ou reparo — MOC 7.00 anexo I, N12a-20; RF-NFE-67). */
 const REJ_600_EXEMPT_CFOP = ['5912', '5913', '5915', '5916', '6915', '6916']
 const NT_CST = ['04', '05', '06', '07', '08', '09']
+/** IPI: os CST do `IPITrib` e os do `IPINT` (leiaute 4.00, `TIpi`). */
+const IPI_TRIB_CST = ['00', '49', '50', '99']
+const IPI_NT_CST = ['01', '02', '03', '04', '05', '51', '52', '53', '54', '55']
 /** Os CST do grupo `PISOutr`/`COFINSOutr`, como o XSD os enumera (49 a 56, 60 a 67, 70 a 75, 98 e 99) — não é a faixa corrida 49 a 99. */
 const OUTR_CST = ['49', '50', '51', '52', '53', '54', '55', '56', '60', '61', '62', '63', '64', '65', '66', '67', '70', '71', '72', '73', '74', '75', '98', '99']
 const isOutrCst = (cst: string): boolean => OUTR_CST.includes(cst)
@@ -93,6 +96,9 @@ export interface NfeItemSimples {
   baseCents: number
 }
 
+/** IPI ad valorem do item (`IPITrib` com base e alíquota): CST 00, 49, 50 ou 99. O valor é o registrado — a nfe-api não calcula (D-NE248). */
+export interface NfeIpiInput { CST: string | null; cEnq: string | null; vBC: string | null; pIPI: string | null; vIPI: string | null }
+
 export interface NfeItemInput {
   /** O item JÁ numerado pela peça única do nItem. */
   numbered: NumberedItem
@@ -113,6 +119,8 @@ export interface NfeItemInput {
   vTotTribCents: number
   /** O ICMS registrado pelo faturamento: origem, código (CST ou CSOSN) e os campos da tabela de grupos (NFE.E7.P4). */
   icms: NfeIcmsInput
+  /** O IPI de SAÍDA ad valorem registrado pelo faturamento (NFE.E7.P4.T4, `NFE-API#4`); ausente ou `null` = o item não leva o grupo. */
+  ipi?: NfeIpiInput | null
   pis: NfePisCofinsInput
   cofins: NfePisCofinsInput
   /** Devolução (finNFe 4): a nota e o item de ORIGEM referenciados por este item (D-NE103/D-NE219). */
@@ -211,6 +219,27 @@ function pisCofinsXml(w: Writer, path: string, kind: 'PIS' | 'COFINS', v: NfePis
   return { xml: xmlGroup(kind, xmlGroup(`${kind}Outr`, inner)), cents }
 }
 
+/**
+ * O grupo `IPI` do item (NFE.E7.P4.T4): só o tributado ad valorem (`IPITrib` com vBC, pIPI e vIPI). Item sem IPI não leva o grupo; o CST de
+ * `IPINT`, o IPI por quantidade e o IPI na devolução (que iria em `impostoDevol`, S2 da ficha) são recusados.
+ */
+function ipiXml(w: Writer, path: string, isReturn: boolean, v: NfeIpiInput | null | undefined): { xml: string; cents: number } {
+  if (v === null || v === undefined) return { xml: '', cents: 0 }
+  if (isReturn) return { xml: w.fail(path, `IPI na devolução — ${OUT_OF_FIRST_RELEASE}`), cents: 0 }
+  const cst = v.CST
+  if (cst === null || cst === undefined || cst === '') return { xml: w.fail(`${path}.CST`, 'Campo obrigatório vazio'), cents: 0 }
+  if (IPI_NT_CST.includes(cst)) return { xml: w.fail(`${path}.CST`, `CST ${cst} é de IPI não tributado (IPINT) — ${OUT_OF_FIRST_RELEASE}`), cents: 0 }
+  if (!IPI_TRIB_CST.includes(cst)) return { xml: w.fail(`${path}.CST`, 'Valor fora do domínio do leiaute'), cents: 0 }
+  let cents = 0
+  const before = w.fields.length
+  const inner = w.req(`${path}.cEnq`, 'cEnq', () => digits(v.cEnq, 1, 3))
+    + xmlGroup('IPITrib', xmlElement('CST', cst)
+      + w.try(`${path}.vBC`, () => xmlElement('vBC', dec1302(toCents(v.vBC))))
+      + w.try(`${path}.pIPI`, () => xmlElement('pIPI', dec0302a04(v.pIPI)))
+      + w.try(`${path}.vIPI`, () => { cents = toCents(v.vIPI); return xmlElement('vIPI', dec1302(cents)) }))
+  return w.fields.length > before ? { xml: '', cents: 0 } : { xml: xmlGroup('IPI', inner), cents }
+}
+
 interface SimplesCents { base: number; ibs: number; cbs: number }
 
 /**
@@ -298,10 +327,11 @@ function itemXml(w: Writer, input: NfeInput, it: NfeItemInput, from2027: boolean
   // ICMS — o grupo do código, pela tabela (NFE.E7.P4): o lado (CST ou CSOSN) é o do CRT do emitente.
   const icms = icmsGroupXml(w, p, input.emit.CRT, it.icms)
 
+  const ipi = ipiXml(w, `${p}.ipi`, input.finNFe === '4', it.ipi)
   const pis = pisCofinsXml(w, `${p}.pis`, 'PIS', it.pis)
   const cofins = pisCofinsXml(w, `${p}.cofins`, 'COFINS', it.cofins)
   const imposto = xmlGroup('imposto',
-    (it.vTotTribCents === 0 ? '' : cents('vTotTrib', it.vTotTribCents, false, 'vTotTrib')) + xmlGroup('ICMS', icms.xml) + pis.xml + cofins.xml + (simples ? simples.group : ''))
+    (it.vTotTribCents === 0 ? '' : cents('vTotTrib', it.vTotTribCents, false, 'vTotTrib')) + xmlGroup('ICMS', icms.xml) + ipi.xml + pis.xml + cofins.xml + (simples ? simples.group : ''))
 
   // Devolução: a referência POR ITEM (chave + nItem da origem) é o último filho do `det`.
   let reference = ''
@@ -323,7 +353,7 @@ function itemXml(w: Writer, input: NfeInput, it: NfeItemInput, from2027: boolean
     xml: xmlGroup('det', prod + imposto + reference, nItemAttribute(it.numbered)),
     totals: {
       vProd: safe(it.vProdCents), vDesc: safe(it.vDescCents), vFrete: safe(it.vFreteCents), vSeg: safe(it.vSegCents), vOutro: safe(it.vOutroCents),
-      ...icms.written, vIPI: 0, vPIS: pis.cents, vCOFINS: cofins.cents, vTotTrib: safe(it.vTotTribCents),
+      ...icms.written, vIPI: ipi.cents, vPIS: pis.cents, vCOFINS: cofins.cents, vTotTrib: safe(it.vTotTribCents),
     },
     simples: simples ? simples.cents : null,
   }
@@ -357,6 +387,7 @@ function assertShape(input: NfeInput): void {
       texts(it, p, ['cProd', 'cEAN', 'xProd', 'NCM', 'CEST', 'indEscala', 'CNPJFab', 'CFOP', 'uCom', 'qCom', 'vUnCom', 'cEANTrib', 'uTrib', 'qTrib', 'vUnTrib'])
       if (need(isObject(it.icms), `${p}.icms`)) texts(it.icms, `${p}.icms`, ['orig', 'code', 'motDesICMS', ...ICMS_FIELD_TAGS])
       if (it.simples !== null && it.simples !== undefined && need(isObject(it.simples), `${p}.simples`)) texts(it.simples, `${p}.simples`, ['activity', 'classification', 'ibsRate', 'cbsRate'])
+      if (it.ipi !== null && it.ipi !== undefined && need(isObject(it.ipi), `${p}.ipi`)) texts(it.ipi, `${p}.ipi`, ['CST', 'cEnq', 'vBC', 'pIPI', 'vIPI'])
       for (const tax of ['pis', 'cofins'] as const) if (need(isObject(it[tax]), `${p}.${tax}`)) texts(it[tax], `${p}.${tax}`, ['CST', 'vBC', 'pAliq', 'value'])
       if (it.origin !== null && it.origin !== undefined && need(isObject(it.origin), `${p}.origin`)) need(typeof it.origin.accessKey === 'string' && isObject(it.origin.numbered), `${p}.origin`)
     })

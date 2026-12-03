@@ -7,7 +7,7 @@
 import { validateMessage } from '../authority/xsd'
 import { icmsGroupXml, type NfeIcmsInput } from '../nfe/icms-groups'
 import { buildNfeXml, type NfeInput, type NfeItemInput } from '../nfe/nfe-builder'
-import { saleInput, saleItem, saleKey, signNfe } from './nfe-fixtures'
+import { returnKey, returnSaleInput, saleInput, saleItem, saleKey, signNfe } from './nfe-fixtures'
 
 jest.setTimeout(120_000)
 
@@ -231,5 +231,61 @@ describe('NFE.E7.P4.T1 — na nota inteira do CRT 1: o CSOSN 900 do piloto, os t
   it('o CRT 3 segue recusado neste passo (o NFE.E7.P3 o abre): a nota com CST não monta, e a recusa é só a do regime', () => {
     const base = saleInput()
     expect(fieldsOf(note({ emit: { ...base.emit, CRT: '3' } }, { icms: { orig: '0', code: '00', ...BC } }))).toEqual(['emit.CRT: Regime 3 — fora-do-primeiro-release'])
+  })
+})
+
+describe('NFE.E7.P4.T4 — o IPI de saída ad valorem (NFE-API#4): IPITrib entre o ICMS e o PIS, o vIPI no total e no vNF', () => {
+  const IPI99 = { CST: '99', cEnq: '999', vBC: '100.00', pIPI: '5.00', vIPI: '5.00' }
+  const item = (over: Partial<NfeItemInput> = {}): NfeItemInput => saleItem(0, {
+    CFOP: '5101', qCom: '1', vUnCom: '100', qTrib: '1', vUnTrib: '100', vProdCents: 10000, vTotTribCents: 0,
+    icms: { orig: '0', code: '900', modBC: '3', vBC: '100.00', pICMS: '4.00', vICMS: '4.00', pCredSN: '0', vCredICMSSN: '0' }, ipi: IPI99, ...over,
+  })
+  const note = (itemOver: Partial<NfeItemInput> = {}, total = 10500): NfeInput =>
+    saleInput({ items: [item(itemOver)], erpTotalCents: total, installments: [], payments: [{ tPag: '01', cents: total }], note: null })
+  const fieldsOf = (input: NfeInput, key = KEY): string[] => { try { buildNfeXml(input, key) } catch (e: any) { return (e.fields ?? []).map((f: any) => `${f.field}: ${f.message}`) } return [] }
+
+  it('ICG-009: CSOSN 900 com alíquota 4 e IPI CST 99 — IPI/cEnq e IPITrib (vBC 100.00, pIPI 5.00, vIPI 5.00); ICMSTot/vIPI 5.00; vNF 105.00; válida no XSD', async () => {
+    const built = buildNfeXml(note(), KEY)
+    expect(built.xml).toContain('</ICMSSN900></ICMS><IPI><cEnq>999</cEnq><IPITrib><CST>99</CST><vBC>100.00</vBC><pIPI>5.00</pIPI><vIPI>5.00</vIPI></IPITrib></IPI><PIS>')
+    expect(built.xml).toContain('<vII>0.00</vII><vIPI>5.00</vIPI><vIPIDevol>0.00</vIPIDevol>')
+    expect(built.xml).toContain('<vNF>105.00</vNF>')
+    expect(await validateMessage('NFe', signNfe(built))).toEqual({ ok: true })
+  })
+
+  it('o vNF do ERP sem o IPI (100,00) → defeito do motor: o IPI escrito entra na fórmula', () => {
+    try { buildNfeXml(note({}, 10000), KEY); throw new Error('não recusou') } catch (e: any) { expect(e.code).toBe('FISCAL_TOTALS_MOTOR_DEFECT') }
+  })
+
+  it('CST 00, 49 e 50 saem como o 99; a alíquota leva as casas registradas (até 4)', async () => {
+    for (const CST of ['00', '49', '50']) {
+      const built = buildNfeXml(note({ ipi: { ...IPI99, CST, cEnq: '1', vBC: '100', pIPI: '5.1234', vIPI: '5.12' } }, 10512), KEY)
+      expect(built.xml).toContain(`<IPI><cEnq>1</cEnq><IPITrib><CST>${CST}</CST><vBC>100.00</vBC><pIPI>5.1234</pIPI><vIPI>5.12</vIPI></IPITrib></IPI>`)
+      expect(await validateMessage('NFe', signNfe(built))).toEqual({ ok: true })
+    }
+  })
+
+  it('item sem IPI (ausente ou null) sai sem o grupo, e o vIPI do total é 0.00', () => {
+    for (const ipi of [undefined, null]) {
+      const built = buildNfeXml(note({ ipi }, 10000), KEY)
+      expect(built.xml).not.toContain('<IPI>')
+      expect(built.xml).toContain('<vIPI>0.00</vIPI>')
+    }
+  })
+
+  it('recusas: CST de IPINT, CST fora do leiaute ou vazio, cEnq vazio ou fora da forma, valor ilegível — com o caminho; nunca grupo pela metade', () => {
+    expect(fieldsOf(note({ ipi: { ...IPI99, CST: '53' } }))).toEqual(['det[10].ipi.CST: CST 53 é de IPI não tributado (IPINT) — fora-do-primeiro-release'])
+    expect(fieldsOf(note({ ipi: { ...IPI99, CST: '10' } }))).toEqual(['det[10].ipi.CST: Valor fora do domínio do leiaute'])
+    expect(fieldsOf(note({ ipi: { ...IPI99, CST: null } }))).toEqual(['det[10].ipi.CST: Campo obrigatório vazio'])
+    expect(fieldsOf(note({ ipi: { ...IPI99, cEnq: null } })).map(f => f.split(':')[0])).toEqual(['det[10].ipi.cEnq'])
+    expect(fieldsOf(note({ ipi: { ...IPI99, cEnq: '9999' } })).map(f => f.split(':')[0])).toEqual(['det[10].ipi.cEnq'])
+    expect(fieldsOf(note({ ipi: { ...IPI99, vBC: null, pIPI: 'x', vIPI: '5.001' } })).map(f => f.split(':')[0])).toEqual(['det[10].ipi.vBC', 'det[10].ipi.pIPI', 'det[10].ipi.vIPI'])
+    expect(fieldsOf(note({ ipi: 'x' as any }))).toEqual(['det[#1].ipi: Entrada malformada'])
+  })
+
+  it('S2: IPI na devolução (finNFe 4) → recusa, mesmo com valor zero; a devolução sem IPI segue montando', () => {
+    const base = returnSaleInput()
+    const withIpi = { ...base, items: base.items.map((it, n) => (n === 0 ? { ...it, ipi: { ...IPI99, vBC: '0', pIPI: '0', vIPI: '0' } } : it)) }
+    expect(fieldsOf(withIpi, returnKey())).toEqual([`det[${base.items[0].numbered.itemId}].ipi: IPI na devolução — fora-do-primeiro-release`])
+    expect(fieldsOf(base, returnKey())).toEqual([])
   })
 })

@@ -6,7 +6,7 @@ import { OUT_OF_FIRST_RELEASE, Violations } from './errors'
 import { decimalText, divideExact, divideRounded, FormatError, multiply, parseDecimal, roundToCents, subtract, toCents, type Decimal } from './formats'
 import type { TpAmbCode } from './homologation'
 import { ItemNumberingError, numberItems, type ItemNumbering } from './item-numbering'
-import { IBSCBS_SIMPLES_FROM, type NfeAddressInput, type NfeInput, type NfeItemInput, type NfeItemSimples, type NfePisCofinsInput } from './nfe-builder'
+import { IBSCBS_SIMPLES_FROM, IPI_TRIB_CST, type NfeAddressInput, type NfeInput, type NfeIpiInput, type NfeItemInput, type NfeItemSimples, type NfePisCofinsInput } from './nfe-builder'
 import type { OriginItemSimples } from './return-reference'
 import type { CsrtProof } from './tech-responsible'
 
@@ -22,6 +22,8 @@ import type { CsrtProof } from './tech-responsible'
  *  - pagamento e cobrança (S4 — D-NE272, D-NE275, D-NE48): `detPag` por forma, das parcelas do faturamento; `cobr` só na venda com
  *    parcela de vencimento posterior à emissão; nota SEM parcela no financeiro e devolução = forma 90 com valor zero, sem cobrança;
  *  - PIS/COFINS (S2): o CST tem de estar REGISTRADO pelo faturamento; ausente = violação com o item — nunca se assume o CST 07.
+ *  - ICMS e IPI (NFE.E7.P4): o registro inteiro do ICMS e o IPI de saída ad valorem vão ao builder como foram gravados (a nfe-api não
+ *    calcula, D-NE248); a ponte só recusa o que nenhum grupo leva (FCP-ST retido, IPI por quantidade, IPI na devolução, IPI de CST não tributado com valor).
  * Devolve a entrada ou lança `HttpError` 422 `FISCAL_DOCUMENT_INVALID` com TODAS as violações de uma vez (D-NE43). O que é regra de
  * conteúdo do leiaute (campo vazio, tamanho, domínio) fica com o builder; a lista das 14 regras da camada 1 é do NFE.E5.P5.
  */
@@ -138,10 +140,18 @@ export function nfeInputFromFacts(src: NfeInputSources): NfeInput {
     const cfop = it.icms.cfopId
     if (cfop && /^[1-7]/.test(cfop)) { directions.add('123'.includes(cfop[0]) ? '0' : '1'); destinations.add({ 1: '1', 5: '1', 2: '2', 6: '2', 3: '3', 7: '3' }[cfop[0] as '1'] ?? '') }
 
-    // O que o 1º release não escreve (S1): imposto com valor fora do Simples "puro".
-    if (positive(it.icms.value) || positive(it.icms.valueSt)) v.add(`${p}.icms`, `ICMS próprio ou ST com valor — ${OUT_OF_FIRST_RELEASE}`)
-    if (it.ipi && positive(it.ipi.tagValue)) v.add(`${p}.ipi`, `IPI com valor — ${OUT_OF_FIRST_RELEASE}`)
-    if (it.fcp && [it.fcp.vfcp, it.fcp.vfcpst, it.fcp.vfcpstret].some(positive)) v.add(`${p}.fcp`, `FCP com valor — ${OUT_OF_FIRST_RELEASE}`)
+    // NFE.E7.P4: ICMS, ST, FCP e FCP-ST com valor vão ao builder, que escreve o grupo do código pela tabela (ou recusa pelo campo). Fica aqui o
+    // que a tabela não leva e sumiria calado: o FCP-ST RETIDO (sem bloco na tabela) e o IPI que não é o de saída ad valorem (`NFE-API#4`).
+    if (it.fcp && positive(it.fcp.vfcpstret)) v.add(`${p}.fcp`, `FCP-ST retido com valor — ${OUT_OF_FIRST_RELEASE}`)
+    // IPI: linha com CST de `IPITrib` (00, 49, 50, 99) → o grupo, com o valor registrado; linha de outro CST com valor zero → sem grupo (como
+    // hoje); por quantidade, na devolução (S2 da ficha: iria em `impostoDevol`) ou com valor num CST de `IPINT` → recusa.
+    let ipi: NfeIpiInput | null = null
+    if (it.ipi) {
+      if (positive(it.ipi.unitQtty) || positive(it.ipi.unitValue)) v.add(`${p}.ipi`, `IPI por quantidade — ${OUT_OF_FIRST_RELEASE}`)
+      else if (isReturn) { if (positive(it.ipi.tagValue)) v.add(`${p}.ipi`, `IPI com valor na devolução — ${OUT_OF_FIRST_RELEASE}`) }
+      else if (IPI_TRIB_CST.includes(it.ipi.cst ?? '')) ipi = { CST: it.ipi.cst, cEnq: it.ipi.classFrameCode, vBC: it.ipi.baseValue, pIPI: it.ipi.aliqValue, vIPI: it.ipi.tagValue }
+      else if (positive(it.ipi.tagValue)) v.add(`${p}.ipi`, `IPI com valor num CST que não é de IPI tributado (${String(it.ipi.cst ?? 'vazio').slice(0, 2)}) — ${OUT_OF_FIRST_RELEASE}`)
+    }
 
     const q = dec(v, `${p}.qCom`, it.quantity, 'Quantidade'), u = dec(v, `${p}.vUnCom`, it.unitValue, 'Valor unitário')
     let vProdCents = 0, vDescCents = 0
@@ -212,7 +222,7 @@ export function nfeInputFromFacts(src: NfeInputSources): NfeInput {
         vBCSTRet: it.icms.withheldBaseValueSt, pST: it.fcp?.pst ?? null, vICMSSTRet: it.icms.withheldValueSt,
         pCredSN: it.icms.credCalcAliq ?? '0', vCredICMSSN: it.icms.credExplValue ?? '0',
       },
-      pis: pisCofins(v, `${p}.pis`, 'PIS', it.pis), cofins: pisCofins(v, `${p}.cofins`, 'COFINS', it.cofins),
+      ipi, pis: pisCofins(v, `${p}.pis`, 'PIS', it.pis), cofins: pisCofins(v, `${p}.cofins`, 'COFINS', it.cofins),
       origin, ...(simples !== undefined ? { simples } : {}),
     })
   }

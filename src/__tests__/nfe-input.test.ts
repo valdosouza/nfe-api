@@ -107,24 +107,64 @@ describe('ponte fatos → entrada: violações, TODAS de uma vez', () => {
     ])
   })
 
-  it('fora do 1º release: ICMS próprio, ST, IPI ou FCP com valor; modelo 65', () => {
+  const IPI99 = { cst: '99', classFrameCode: '999', baseValue: '100.00', aliqValue: '5.00', tagValue: '5.00', unitQtty: null, unitValue: null }
+  const NIL_FCP = { vbcfcp: null, pfcp: null, vfcp: null, vbcfcpst: null, pfcpst: null, vfcpst: null, pst: null, vbcfcpstret: null, pfcpstret: null, vfcpstret: null }
+  /** Um item de R$ 100,00 com o CSOSN 900 de alíquota 4 (linha L6 da tabela), como as regras do piloto. */
+  const item900 = (over: Partial<MerchandiseItemFact> = {}): MerchandiseItemFact => item(10, {
+    quantity: '1', unitValue: '100.000000',
+    icms: { ...item(10).icms, cst: '900', determBase: '3', baseValue: '100.000000', aliq: '4.00', value: '4.000000', credCalcAliq: '0.00', credExplValue: '0.000000', approximateTax: '0.00' }, ...over,
+  })
+  const sale900 = (itemOver: Partial<MerchandiseItemFact> = {}, total = '100.00'): NfeInputSources =>
+    sources({ header: { ...sources().header, totalValue: total }, items: [item900(itemOver)], payments: { billing: null, installments: [] } })
+
+  it('fora do 1º release: modelo 65; FCP-ST retido com valor; IPI por quantidade; IPI de CST não tributado com valor', () => {
     const out = violations(sources({
       header: { ...sources().header, model: '65' },
       items: [
-        item(10, { icms: { ...item(10).icms, value: '36.000000' }, ipi: { cst: '50', classFrameCode: '999', baseValue: '100.00', aliqValue: '5.00', tagValue: '5.00', unitQtty: null, unitValue: null } }),
-        item(30, { quantity: '3', unitValue: '333.333333', icms: { ...item(30).icms, valueSt: '1.000000' }, fcp: { vbcfcp: null, pfcp: null, vfcp: '0.40', vbcfcpst: null, pfcpst: null, vfcpst: null, pst: null, vbcfcpstret: null, pfcpstret: null, vfcpstret: null } }),
+        item(10, { ipi: { ...IPI99, unitQtty: '2.0000', unitValue: '1.50' } }),
+        item(30, { quantity: '3', unitValue: '333.333333', ipi: { ...IPI99, cst: '53' }, fcp: { ...NIL_FCP, vfcpstret: '0.40' } }),
       ],
     }))
     expect(out).toEqual([
       'ide.mod: Modelo 65 — fora-do-primeiro-release',
-      'det[10].icms: ICMS próprio ou ST com valor — fora-do-primeiro-release', 'det[10].ipi: IPI com valor — fora-do-primeiro-release',
-      'det[30].icms: ICMS próprio ou ST com valor — fora-do-primeiro-release', 'det[30].fcp: FCP com valor — fora-do-primeiro-release',
+      'det[10].ipi: IPI por quantidade — fora-do-primeiro-release',
+      'det[30].fcp: FCP-ST retido com valor — fora-do-primeiro-release', 'det[30].ipi: IPI com valor num CST que não é de IPI tributado (53) — fora-do-primeiro-release',
     ])
   })
 
-  it('IPI e FCP registrados com valor ZERO não recusam', () => {
+  it('IPI de CST não tributado e FCP registrados com valor ZERO não recusam, e o item sai sem o grupo de IPI', () => {
     const zeroIpi = { cst: '53', classFrameCode: '999', baseValue: '0.00', aliqValue: '0.00', tagValue: '0.00', unitQtty: null, unitValue: null }
-    expect(violations(sources({ items: [item(10, { ipi: zeroIpi }), item(30, { quantity: '3', unitValue: '333.333333' })] }))).toEqual([])
+    const input = nfeInputFromFacts(sources({ items: [item(10, { ipi: zeroIpi, fcp: { ...NIL_FCP, vfcp: '0.00' } }), item(30, { quantity: '3', unitValue: '333.333333' })] }))
+    expect(input.items.map(i => i.ipi)).toEqual([null, null])
+  })
+
+  it('NFE.E7.P4 — ICG-004/ICG-009 pela ponte: CSOSN 900 com alíquota 4 e IPI CST 99 — nada é recusado, o builder recebe os valores e o XML fecha no XSD', async () => {
+    const input = nfeInputFromFacts(sale900({ ipi: IPI99 }, '105.00'))
+    expect(input.items[0].icms).toMatchObject({ orig: '0', code: '900', modBC: '3', vBC: '100.000000', pICMS: '4.00', vICMS: '4.000000', motDesICMS: null })
+    expect(input.items[0].ipi).toEqual({ CST: '99', cEnq: '999', vBC: '100.00', pIPI: '5.00', vIPI: '5.00' })
+    const built = buildNfeXml(input, saleKey())
+    expect(built.xml).toContain('<ICMSSN900><orig>0</orig><CSOSN>900</CSOSN><modBC>3</modBC><vBC>100.00</vBC><pICMS>4.00</pICMS><vICMS>4.00</vICMS></ICMSSN900></ICMS>'
+      + '<IPI><cEnq>999</cEnq><IPITrib><CST>99</CST><vBC>100.00</vBC><pIPI>5.00</pIPI><vIPI>5.00</vIPI></IPITrib></IPI><PIS>')
+    expect(built.xml).toContain('<vIPI>5.00</vIPI>')
+    expect(built.xml).toContain('<vNF>105.00</vNF>')
+    expect(await validateMessage('NFe', signNfe(built))).toEqual({ ok: true })
+  })
+
+  it('NFE.E7.P4 — ICMS, ST, FCP e FCP-ST com valor passam pela ponte e chegam ao builder como foram gravados (CSOSN 201)', () => {
+    const input = nfeInputFromFacts(sale900({
+      icms: { ...item900().icms, cst: '201', value: '0.000000', baseValue: '0.000000', aliq: '0.00', determBaseSt: '4', baseValueSt: '140.000000', aliqSt: '18.00', valueSt: '13.200000', credCalcAliq: '2.50', credExplValue: '2.500000' },
+      fcp: { ...NIL_FCP, vbcfcpst: '140.00', pfcpst: '2.00', vfcpst: '2.80' },
+    }, '116.00'))
+    expect(input.items[0].icms).toMatchObject({ code: '201', modBCST: '4', vBCST: '140.000000', pICMSST: '18.00', vICMSST: '13.200000', vBCFCPST: '140.00', pFCPST: '2.00', vFCPST: '2.80', pCredSN: '2.50', vCredICMSSN: '2.500000' })
+    const xml = buildNfeXml(input, saleKey()).xml
+    expect(xml).toContain('<vBCST>140.00</vBCST><vST>13.20</vST><vFCPST>2.80</vFCPST>')
+    expect(xml).toContain('<vNF>116.00</vNF>')
+  })
+
+  it('NFE.E7.P4 — o que a ponte deixa passar e o builder recusa pelo campo: CSOSN 500 sem o ST retido gravado (NFE-API#5) e desoneração preenchida (S1)', () => {
+    const refusedBy = (s: NfeInputSources): string[] => { try { buildNfeXml(nfeInputFromFacts(s), saleKey()) } catch (e: any) { return e.fields.map((f: any) => f.field) } return [] }
+    expect(refusedBy(sale900({ icms: { ...item900().icms, cst: '500', value: '0.000000', baseValue: '0.000000', aliq: '0.00' } }))).toEqual(['det[10].vICMSSTRet'])
+    expect(refusedBy(sale900({ icms: { ...item900().icms, discharge: 9 } }))).toEqual(['det[10].motDesICMS'])
   })
 
   it('forma de pagamento sem o código da NF-e, transportadora sem cadastro, total não gravado, quantidade ilegível, nota sem item', () => {
@@ -163,6 +203,13 @@ describe('ponte fatos → entrada: a devolução', () => {
     expect(input).toMatchObject({ finNFe: '4', tpNF: '0', idDest: '1', payments: [{ tPag: '90', cents: 0 }], installments: [] })
     expect(input.items.map(i => [i.numbered.nItem, i.origin?.accessKey, i.origin?.numbered])).toEqual([[1, ORIGIN_KEY, { itemId: 10, nItem: 1 }], [2, ORIGIN_KEY, { itemId: 30, nItem: 2 }]])
     expect(await validateMessage('NFe', signNfe(buildNfeXml(input, saleKey({ number: 16, cnf: '70531942' }))))).toEqual({ ok: true })
+  })
+
+  it('S2 da ficha do NFE.E7.P4: IPI com valor na devolução → violação; a linha de IPI com valor zero não recusa e não vira grupo', () => {
+    const ipi = { cst: '99', classFrameCode: '999', baseValue: '100.00', aliqValue: '5.00', tagValue: '5.00', unitQtty: null, unitValue: null }
+    expect(violations(src({ items: [{ ...src().items[0], ipi }, src().items[1]] }))).toEqual(['det[1].ipi: IPI com valor na devolução — fora-do-primeiro-release'])
+    const zero = nfeInputFromFacts(src({ items: [{ ...src().items[0], ipi: { ...ipi, baseValue: '0.00', aliqValue: '0.00', tagValue: '0.00' } }, src().items[1]] }))
+    expect(zero.items.map(i => i.ipi)).toEqual([null, null])
   })
 
   it('item sem elo, origem sem NF-e autorizada conhecida e item de origem inexistente → violações', () => {

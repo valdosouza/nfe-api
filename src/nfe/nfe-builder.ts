@@ -42,7 +42,7 @@ export const VER_PROC = 'SETES-NFE-API-1.0'
 const REJ_600_EXEMPT_CFOP = ['5912', '5913', '5915', '5916', '6915', '6916']
 const NT_CST = ['04', '05', '06', '07', '08', '09']
 /** IPI: os CST do `IPITrib` e os do `IPINT` (leiaute 4.00, `TIpi`). */
-const IPI_TRIB_CST = ['00', '49', '50', '99']
+export const IPI_TRIB_CST = ['00', '49', '50', '99']
 const IPI_NT_CST = ['01', '02', '03', '04', '05', '51', '52', '53', '54', '55']
 /** Os CST do grupo `PISOutr`/`COFINSOutr`, como o XSD os enumera (49 a 56, 60 a 67, 70 a 75, 98 e 99) — não é a faixa corrida 49 a 99. */
 const OUTR_CST = ['49', '50', '51', '52', '53', '54', '55', '56', '60', '61', '62', '63', '64', '65', '66', '67', '70', '71', '72', '73', '74', '75', '98', '99']

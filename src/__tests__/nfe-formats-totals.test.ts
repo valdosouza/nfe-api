@@ -96,7 +96,7 @@ describe('texto (D-NE28) e dígitos', () => {
 
 describe('totais: o ICMSTot é a soma dos itens e o vNF do ERP é conferido na tolerância zero', () => {
   const item = (over: Partial<ItemTotalsCents> = {}): ItemTotalsCents =>
-    ({ vProd: 0, vDesc: 0, vFrete: 0, vSeg: 0, vOutro: 0, vBC: 0, vICMS: 0, vPIS: 0, vCOFINS: 0, vTotTrib: 0, ...over })
+    ({ vProd: 0, vDesc: 0, vFrete: 0, vSeg: 0, vOutro: 0, vBC: 0, vICMS: 0, vBCST: 0, vST: 0, vFCP: 0, vFCPST: 0, vIPI: 0, vPIS: 0, vCOFINS: 0, vTotTrib: 0, ...over })
   const items = [item({ vProd: 10000, vDesc: 500, vFrete: 250, vTotTrib: 1345 }), item({ vProd: 3333, vOutro: 17, vTotTrib: 448 }), item({ vProd: 1, vDesc: 1 })]
 
   it('três itens contra a conta à mão: vNF = vProd − vDesc + vFrete + vOutro', () => {
@@ -149,7 +149,37 @@ describe('totais: o ICMSTot é a soma dos itens e o vNF do ERP é conferido na t
     }
   })
 
-  it('as parcelas somadas: o que o 1º release não tem entra zero', () => {
+  // NFE.E7.P4 (mudança 2 da ficha): ST, FCP, FCP-ST e IPI somados dos itens; o vNF pela fórmula leva vST, vFCPST e vIPI (RF-NFE-28).
+  describe('NFE.E7.P4 — ST, FCP, FCP-ST e IPI entram nos totais', () => {
+    const taxed = [item({ vProd: 10000, vBC: 10000, vICMS: 1200, vBCST: 14000, vST: 1320, vFCP: 200, vFCPST: 280, vIPI: 500 }), item({ vProd: 5000, vBCST: 1000, vST: 80, vIPI: 250 })]
+    const vNF = 15000 + (1320 + 80) + 280 + (500 + 250)
+
+    it('o ICMSTot soma cada campo dos itens; o vFCP NÃO compõe o vNF', () => {
+      expect(icmsTotOf(taxed, vNF, '2026-11-24')).toMatchObject({
+        vBC: 10000, vICMS: 1200, vFCP: 200, vBCST: 15000, vST: 1400, vFCPST: 280, vIPI: 750, vProd: 15000, vNF: 17430, vICMSDeson: 0, vFCPSTRet: 0, vII: 0, vIPIDevol: 0,
+      })
+      expect(merchandiseTotalsOf(taxed)).toMatchObject({ vST: 1400, vFCPST: 280, vIPI: 750, vICMSDesonDeducted: 0 })
+    })
+
+    it('o caso da ficha: vBCST 140,00, vST 13,20, vFCP 2,00, vFCPST 2,80 e vIPI 5,00 sobre vProd 100,00 → vNF 121,00', () => {
+      const one = [item({ vProd: 10000, vBCST: 14000, vST: 1320, vFCP: 200, vFCPST: 280, vIPI: 500 })]
+      expect(icmsTotOf(one, 12100, '2026-11-24')).toMatchObject({ vBCST: 14000, vST: 1320, vFCP: 200, vFCPST: 280, vIPI: 500, vNF: 12100 })
+    })
+
+    it('vNF do ERP 1 centavo diferente, ou sem o ST/IPI somado → FISCAL_TOTALS_MOTOR_DEFECT', () => {
+      for (const erp of [vNF - 1, vNF + 1, 15000]) {
+        try { icmsTotOf(taxed, erp, '2026-11-24'); throw new Error('não recusou') } catch (e: any) {
+          expect([e.statusCode, e.code, e.fields?.[0]?.field]).toEqual([422, 'FISCAL_TOTALS_MOTOR_DEFECT', 'total.vNF'])
+        }
+      }
+    })
+
+    it('parcela nova inválida é erro de quem chama', () => {
+      for (const f of ['vBCST', 'vST', 'vFCP', 'vFCPST', 'vIPI'] as const) expect(() => icmsTotOf([item({ [f]: -1 })], 0, '2026-11-24')).toThrow(new RegExp(f))
+    })
+  })
+
+  it('as parcelas somadas: o que a nota não tem entra zero', () => {
     expect(merchandiseTotalsOf(items)).toEqual({
       vProd: 13334, vDesc: 501, vFrete: 250, vSeg: 0, vOutro: 17, vICMSDesonDeducted: 0, vST: 0, vFCPST: 0, vICMSMonoReten: 0, vII: 0, vIPI: 0,
       vIPIDevol: 0, vServ: 0, vPISSTSummed: 0, vCOFINSSTSummed: 0, newVehicleSale: false,

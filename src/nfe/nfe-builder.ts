@@ -328,7 +328,7 @@ function itemXml(w: Writer, input: NfeInput, it: NfeItemInput, from2027: boolean
     xml: xmlGroup('det', prod + imposto + reference, nItemAttribute(it.numbered)),
     totals: {
       vProd: safe(it.vProdCents), vDesc: safe(it.vDescCents), vFrete: safe(it.vFreteCents), vSeg: safe(it.vSegCents), vOutro: safe(it.vOutroCents),
-      vBC: 0, vICMS: 0, vPIS: pis.cents, vCOFINS: cofins.cents, vTotTrib: safe(it.vTotTribCents),
+      vBC: 0, vICMS: 0, vBCST: 0, vST: 0, vFCP: 0, vFCPST: 0, vIPI: 0, vPIS: pis.cents, vCOFINS: cofins.cents, vTotTrib: safe(it.vTotTribCents),
     },
     simples: simples ? simples.cents : null,
   }

@@ -18,6 +18,12 @@ export interface ItemTotalsCents {
   vOutro: number
   vBC: number
   vICMS: number
+  /** NFE.E7.P4: o que o grupo de ICMS do item ESCREVEU (`vBCST`, `vICMSST`, `vFCP`, `vFCPST`) e o `vIPI` do `IPITrib`. */
+  vBCST: number
+  vST: number
+  vFCP: number
+  vFCPST: number
+  vIPI: number
   vPIS: number
   vCOFINS: number
   vTotTrib: number
@@ -45,8 +51,9 @@ const sum = (items: readonly ItemTotalsCents[], field: keyof ItemTotalsCents): n
 export function merchandiseTotalsOf(items: readonly ItemTotalsCents[]): MerchandiseTotalsCents {
   return {
     vProd: sum(items, 'vProd'), vDesc: sum(items, 'vDesc'), vFrete: sum(items, 'vFrete'), vSeg: sum(items, 'vSeg'), vOutro: sum(items, 'vOutro'),
-    vICMSDesonDeducted: 0, vST: 0, vFCPST: 0, vICMSMonoReten: 0, vII: 0, vIPI: 0, vIPIDevol: 0, vServ: 0, vPISSTSummed: 0, vCOFINSSTSummed: 0,
-    newVehicleSale: false,
+    // NFE.E7.P4: o ST, o FCP-ST e o IPI compõem o vNF (RF-NFE-28) — somados do que cada item escreveu.
+    vICMSDesonDeducted: 0, vST: sum(items, 'vST'), vFCPST: sum(items, 'vFCPST'), vICMSMonoReten: 0, vII: 0, vIPI: sum(items, 'vIPI'), vIPIDevol: 0, vServ: 0,
+    vPISSTSummed: 0, vCOFINSSTSummed: 0, newVehicleSale: false,
   }
 }
 
@@ -73,8 +80,8 @@ export function icmsTotOf(items: readonly ItemTotalsCents[], erpTotalCents: numb
     }])
   }
   return {
-    vBC: sum(items, 'vBC'), vICMS: sum(items, 'vICMS'), vICMSDeson: 0, vFCP: 0, vBCST: 0, vST: 0, vFCPST: 0, vFCPSTRet: 0,
-    vProd: parts.vProd, vFrete: parts.vFrete, vSeg: parts.vSeg, vDesc: parts.vDesc, vII: 0, vIPI: 0, vIPIDevol: 0,
+    vBC: sum(items, 'vBC'), vICMS: sum(items, 'vICMS'), vICMSDeson: 0, vFCP: sum(items, 'vFCP'), vBCST: sum(items, 'vBCST'), vST: parts.vST, vFCPST: parts.vFCPST,
+    vFCPSTRet: 0, vProd: parts.vProd, vFrete: parts.vFrete, vSeg: parts.vSeg, vDesc: parts.vDesc, vII: 0, vIPI: parts.vIPI, vIPIDevol: 0,
     vPIS: sum(items, 'vPIS'), vCOFINS: sum(items, 'vCOFINS'), vOutro: parts.vOutro, vNF: derived.cents, vTotTrib: sum(items, 'vTotTrib'),
   }
 }

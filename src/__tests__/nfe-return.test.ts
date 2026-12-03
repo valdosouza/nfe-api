@@ -29,7 +29,7 @@ const returnItem = (index: 0 | 1, over: Partial<NfeItemInput> = {}): NfeItemInpu
   ...saleItem(index),
   numbered: RETURN_NUMBERED[index], CFOP: '1201',
   qCom: index === 0 ? '1' : '3', qTrib: index === 0 ? '1' : '3', vProdCents: index === 0 ? 150000 : 100000, vTotTribCents: 0,
-  icms: { orig: '0', CSOSN: '101', pCredSN: '0.00', vCredICMSSN: '0.00' },
+  icms: { orig: '0', code: '101', pCredSN: '0.00', vCredICMSSN: '0.00' },
   origin: { accessKey: ORIGIN_KEY, numbered: ORIGIN_ITEMS[index] },
   ...over,
 })

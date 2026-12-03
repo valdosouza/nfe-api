@@ -227,7 +227,7 @@ describe('G3 [FIXED] ponte — dois fatos que podem discordar não se escolhem c
   it('cada fato no campo certo: frete ≠ seguro ≠ outras ≠ desconto ≠ tributos; origem do CÁLCULO (não a do cadastro); razão ≠ fantasia', async () => {
     const input = nfeInputFromFacts(src())
     expect(input.items[0]).toMatchObject({ vProdCents: 100000, vDescCents: 400, vFreteCents: 1500, vSegCents: 700, vOutroCents: 100, vTotTribCents: 900,
-      icms: { orig: '2', CSOSN: '102' }, pis: { CST: '07' }, cofins: { CST: '08' } })
+      icms: { orig: '2', code: '102' }, pis: { CST: '07' }, cofins: { CST: '08' } })
     expect([input.emit.xNome, input.emit.xFant, input.dest.xNome]).toEqual(['RAZAO 98', 'FANTASIA 98', 'RAZAO 321'])
     expect([input.dest.CNPJ, input.dest.CPF]).toEqual([CLIENT_CNPJ, null])
     expect(await validateMessage('NFe', signNfe(buildNfeXml(input, KEY)))).toEqual({ ok: true })

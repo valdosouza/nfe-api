@@ -20,7 +20,7 @@ export const saleItem = (index: 0 | 1, over: Partial<NfeItemInput> = {}): NfeIte
   NCM: '73259990', CFOP: '5101', uCom: 'PC', qCom: index === 0 ? '2.0000' : '3', vUnCom: index === 0 ? '1500.000000' : '333.333333',
   vProdCents: index === 0 ? 300000 : 100000, cEANTrib: null, uTrib: 'PC', qTrib: index === 0 ? '2.0000' : '3', vUnTrib: index === 0 ? '1500.000000' : '333.333333',
   vFreteCents: 0, vSegCents: 0, vDescCents: 0, vOutroCents: 0, vTotTribCents: index === 0 ? 40350 : 13450,
-  icms: { orig: '0', CSOSN: '101', pCredSN: '2.86', vCredICMSSN: index === 0 ? '85.800000' : '28.600000' },
+  icms: { orig: '0', code: '101', pCredSN: '2.86', vCredICMSSN: index === 0 ? '85.800000' : '28.600000' },
   pis: { CST: '07' }, cofins: { CST: '07' },
   ...over,
 })
@@ -65,7 +65,7 @@ export const returnSaleInput = (over: Partial<NfeInput> = {}): NfeInput => {
   const origin = numberItems([10, 30]).items
   const item = (i: 0 | 1): NfeItemInput => saleItem(i, {
     numbered: numbered[i], CFOP: '1201', qCom: i === 0 ? '1' : '3', qTrib: i === 0 ? '1' : '3', vProdCents: i === 0 ? 150000 : 100000, vTotTribCents: 0,
-    icms: { orig: '0', CSOSN: '101', pCredSN: '0.00', vCredICMSSN: '0.00' }, origin: { accessKey: returnOriginKey(), numbered: origin[i] },
+    icms: { orig: '0', code: '101', pCredSN: '0.00', vCredICMSSN: '0.00' }, origin: { accessKey: returnOriginKey(), numbered: origin[i] },
   })
   return saleInput({
     natOp: 'Devolução de venda de produção do estabelecimento', dhEmi: '2026-11-25T09:00:00-03:00', tpNF: '0', finNFe: '4',

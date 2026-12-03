@@ -29,7 +29,7 @@ describe('ponte fatos → entrada: a venda', () => {
     expect(input.items[0]).toMatchObject({
       xProd: 'Peça 10', NCM: '73259990', CFOP: '5101', uCom: 'PC', qCom: '2.0000', vUnCom: '1500.000000', vProdCents: 300000, vDescCents: 0,
       uTrib: 'PC', qTrib: '2.0000', vUnTrib: '1500.000000', vTotTribCents: 40350, cEAN: null, cEANTrib: null,
-      icms: { orig: '0', CSOSN: '101', pCredSN: '2.86', vCredICMSSN: '85.800000' }, pis: { CST: '07' }, cofins: { CST: '07' }, origin: null,
+      icms: { orig: '0', code: '101', pCredSN: '2.86', vCredICMSSN: '85.800000' }, pis: { CST: '07' }, cofins: { CST: '07' }, origin: null,
     })
   })
 

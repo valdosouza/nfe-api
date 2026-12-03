@@ -46,7 +46,7 @@ describe('NFE.E5.P3.T2 — a venda passa no XSD local (PL_010f), assinada', () =
   it('variações do perfil seguem válidas: CSOSN 102, PIS/COFINS CST 49 com valor, CEST, GTIN, transportadora, sem cobrança, à vista', async () => {
     const input = saleInput({
       items: [
-        saleItem(0, { icms: { orig: '0', CSOSN: '102', pCredSN: null, vCredICMSSN: null }, CEST: '0100100', indEscala: 'S', cEAN: '7891234567895', cEANTrib: '7891234567895' }),
+        saleItem(0, { icms: { orig: '0', code: '102', pCredSN: null, vCredICMSSN: null }, CEST: '0100100', indEscala: 'S', cEAN: '7891234567895', cEANTrib: '7891234567895' }),
         saleItem(1, { pis: { CST: '49', vBC: '1000.00', pAliq: '0.65', value: '6.50' }, cofins: { CST: '99', vBC: '0.00', pAliq: '0', value: '0.00' }, vFreteCents: 1500, vDescCents: 500, vOutroCents: 100 }),
       ],
       erpTotalCents: 400000 + 1500 - 500 + 100,
@@ -155,7 +155,7 @@ describe('NFE.E5.P3.T2 — campo obrigatório vazio é recusado ANTES do envio, 
     ['dest.indIEDest', saleInput({ dest: { ...base.dest, indIEDest: null } })], ['dest.IE', saleInput({ dest: { ...base.dest, IE: null } })],
     ...(['xLgr', 'nro', 'xBairro', 'cMun', 'xMun', 'UF'] as const).map(f => [`dest.ender.${f}`, saleInput({ dest: { ...base.dest, ender: { ...base.dest.ender, [f]: null } } })] as [string, NfeInput]),
     ...(['cProd', 'xProd', 'NCM', 'CFOP', 'uCom', 'qCom', 'vUnCom', 'uTrib', 'qTrib', 'vUnTrib'] as const).map(f => [`det[10].${f}`, saleInput({ items: [saleItem(0, { [f]: null }), saleItem(1)] })] as [string, NfeInput]),
-    ['det[10].CSOSN', saleInput({ items: [saleItem(0, { icms: { ...saleItem(0).icms, CSOSN: null } }), saleItem(1)] })],
+    ['det[10].icms.code', saleInput({ items: [saleItem(0, { icms: { ...saleItem(0).icms, code: null } }), saleItem(1)] })],
     ['det[10].orig', saleInput({ items: [saleItem(0, { icms: { ...saleItem(0).icms, orig: null } }), saleItem(1)] })],
     ['det[30].pis.CST', saleInput({ items: [saleItem(0), saleItem(1, { pis: { CST: null } })] })],
     ['det[30].cofins.CST', saleInput({ items: [saleItem(0), saleItem(1, { cofins: { CST: null } })] })],
@@ -202,10 +202,17 @@ describe('NFE.E5.P3.T2 — formato impossível, coerência com a chave e perfil 
     expect(fieldsOf(saleInput({ emit: { ...base.emit, ender: { ...base.emit.ender, cMun: '3550308' } } }))).toContain('emit.ender.cMun: Município do emitente de UF diferente da chave de acesso')
   })
 
-  it('fora do 1º release: outro CSOSN/CST, PIS tributado, regime normal, exterior, entrada que não é devolução, contingência', () => {
+  it('NFE.E7.P4: o código do ICMS deixou de ser "fora do 1º release" — o 500 sem ST retido é a recusa da NFE-API#5 e o CST 00 no CRT 1 é recusa de regime', () => {
+    expect(fieldsOf(saleInput({ items: [saleItem(0, { icms: { ...saleItem(0).icms, code: '500' } }), saleItem(1)] })))
+      .toEqual(['det[10].vICMSSTRet: ICMS ST retido sem registro do faturamento (grupo ICMSSN500; NFE-API#5)'])
+    expect(fieldsOf(saleInput({ items: [saleItem(0, { icms: { ...saleItem(0).icms, code: '00' } }), saleItem(1)] })))
+      .toEqual(['det[10].icms.code: Código 00 não é do regime do emitente (CRT 1 usa CSOSN) — codigo-icms-fora-do-regime'])
+    expect(fieldsOf(saleInput({ items: [saleItem(0, { icms: { ...saleItem(0).icms, code: '61' } }), saleItem(1)] })))
+      .toEqual(['det[10].icms.code: Código 61 fora da tabela de grupos de ICMS (CSOSN)'])
+  })
+
+  it('fora do 1º release: PIS tributado, regime normal, exterior, entrada que não é devolução, contingência', () => {
     const out = (input: NfeInput, key = KEY) => fieldsOf(input, key).filter(f => f.includes('fora-do-primeiro-release'))
-    expect(out(saleInput({ items: [saleItem(0, { icms: { ...saleItem(0).icms, CSOSN: '500' } }), saleItem(1)] }))).toEqual(['det[10].CSOSN: CSOSN/CST 500 — fora-do-primeiro-release'])
-    expect(out(saleInput({ items: [saleItem(0, { icms: { ...saleItem(0).icms, CSOSN: '00' } }), saleItem(1)] }))).toHaveLength(1)
     expect(out(saleInput({ items: [saleItem(0, { pis: { CST: '01' } }), saleItem(1)] }))).toEqual(['det[10].pis.CST: CST 01 — fora-do-primeiro-release'])
     expect(out(saleInput({ emit: { ...base.emit, CRT: '3' } }))).toEqual(['emit.CRT: Regime 3 — fora-do-primeiro-release'])
     expect(out(saleInput({ idDest: '3' }))).toHaveLength(1)
@@ -222,7 +229,7 @@ describe('NFE.E5.P3.T2 — formato impossível, coerência com a chave e perfil 
   it('não contribuinte pessoa física, consumidor final, CSOSN 102, sem IE → válida', async () => {
     const input = saleInput({
       indFinal: '1', dest: { CPF: '52998224725', xNome: 'Fulano de Tal', ender: base.dest.ender, indIEDest: '9' },
-      items: [saleItem(0, { icms: { orig: '0', CSOSN: '102', pCredSN: null, vCredICMSSN: null } }), saleItem(1, { icms: { orig: '0', CSOSN: '102', pCredSN: null, vCredICMSSN: null } })],
+      items: [saleItem(0, { icms: { orig: '0', code: '102', pCredSN: null, vCredICMSSN: null } }), saleItem(1, { icms: { orig: '0', code: '102', pCredSN: null, vCredICMSSN: null } })],
     })
     const built = buildNfeXml(input, KEY)
     expect(built.xml).toContain('<indIEDest>9</indIEDest></dest>')

@@ -118,7 +118,9 @@ describe('NFE.E5.P6.T1 — D-NE290: o que o 1º release do Simples não cobre é
     for (const crt of ['2', '3', '4']) {
       const s = sale2027()
       s.input.emit.CRT = crt
-      expect(refusedOn(s.input, s.key).fields).toEqual([`emit.CRT: Regime ${crt} — ${OUT}`])
+      // NFE.E7.P4: com o regime normal (2, 3) o CSOSN 101 dos itens também é do outro lado da tabela — a lista vem inteira.
+      const otherSide = crt === '4' ? [] : [10, 30].map(id => `det[${id}].icms.code: Código 101 não é do regime do emitente (CRT ${crt} usa CST) — codigo-icms-fora-do-regime`)
+      expect(refusedOn(s.input, s.key).fields).toEqual([`emit.CRT: Regime ${crt} — ${OUT}`, ...otherSide])
     }
   })
 

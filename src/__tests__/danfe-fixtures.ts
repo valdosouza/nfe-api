@@ -51,7 +51,7 @@ export function emptyOptionalsInput(): NfeInput {
     ...base,
     emit: { ...base.emit, xFant: null, ender: { ...base.emit.ender, xCpl: null } },
     dest: { ...base.dest, ender: { ...base.dest.ender, xCpl: null }, indIEDest: '9', IE: null },
-    items: [saleItem(0, { cEAN: null, cEANTrib: null, icms: { orig: '0', CSOSN: '102', pCredSN: null, vCredICMSSN: null } })], indFinal: '1',
+    items: [saleItem(0, { cEAN: null, cEANTrib: null, icms: { orig: '0', code: '102', pCredSN: null, vCredICMSSN: null } })], indFinal: '1',
     erpTotalCents: 300000, installments: [], payments: [{ tPag: '01', cents: 300000 }], note: null,
     transp: { modFrete: '9' },
   }
@@ -62,7 +62,7 @@ export function longInput(count: number): NfeInput {
   const numbered = numberItems(Array.from({ length: count }, (_, i) => i + 1)).items
   const items = numbered.map((n, i) => saleItem(0, {
     numbered: n, cProd: String(1000 + i), xProd: `Item de teste número ${i + 1}`, qCom: '1', qTrib: '1', vUnCom: '10.000000', vUnTrib: '10.000000',
-    vProdCents: 1000, vTotTribCents: 0, icms: { orig: '0', CSOSN: '102', pCredSN: null, vCredICMSSN: null },
+    vProdCents: 1000, vTotTribCents: 0, icms: { orig: '0', code: '102', pCredSN: null, vCredICMSSN: null },
   }))
   return { ...saleInput(), items, erpTotalCents: 1000 * count, installments: [], payments: [{ tPag: '01', cents: 1000 * count }], note: null }
 }

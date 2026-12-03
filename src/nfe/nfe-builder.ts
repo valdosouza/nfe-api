@@ -4,6 +4,7 @@ import { infNFeId } from './access-key'
 import { documentInvalid, OUT_OF_FIRST_RELEASE } from './errors'
 import { dec0302a04, dec1104v, dec1110v, dec1302, dec1302Opc, digits, FormatError, nfeText, toCents } from './formats'
 import { productDescriptionFor, recipientNameFor, type TpAmbCode } from './homologation'
+import { ICMS_FIELD_TAGS, icmsGroupOf, icmsGroupXml, type NfeIcmsInput } from './icms-groups'
 import { NFE_MAX_ITEMS, nItemAttribute, type NumberedItem } from './item-numbering'
 import { complementaryInfo, simplesTexts } from './simples-text'
 import { infRespTecXml, type CsrtProof } from './tech-responsible'
@@ -19,8 +20,11 @@ import { icmsTotOf, type ItemTotalsCents } from './totals'
  * (`nfe-input.ts`).
  *
  * PERFIL DO 1º RELEASE (S1 da ficha): modelo 55, emissão normal, `finNFe` 1 (venda, nota de saída) e 4 (devolução de venda própria, nota
- * de ENTRADA do mesmo emitente — S6), destinatário no Brasil; ICMS do Simples em `ICMSSN101` e `ICMSSN102` (CSOSN 102, 103, 300, 400); PIS
- * e COFINS em `…NT` (CST 04 a 09) e `…Outr` (49 a 99). O que sai disso é recusado com o motivo `fora-do-primeiro-release`.
+ * de ENTRADA do mesmo emitente — S6), destinatário no Brasil; PIS e COFINS em `…NT` (CST 04 a 09) e `…Outr` (49 a 99). O que sai disso é
+ * recusado com o motivo `fora-do-primeiro-release`.
+ *
+ * ICMS (NFE.E7.P4): TODOS os grupos de CST e de CSOSN saem pela tabela de `icms-groups.ts`, com o que o faturamento registrou; o lado é o
+ * do CRT do emitente. O CRT 2, 3 e 4 seguem recusados aqui (o NFE.E7.P3 abre o 3; o NFE.E7.P2, o 2 e o 4).
  *
  * A recusa é `HttpError` 422 `FISCAL_DOCUMENT_INVALID` com a lista INTEIRA em `fields[]` (D-NE43); o vNF divergente é
  * `FISCAL_TOTALS_MOTOR_DEFECT` (`totals.ts`).
@@ -34,8 +38,8 @@ export const PROC_EMI = '0'
 /** Versão do aplicativo emissor (1 a 20 caracteres). */
 export const VER_PROC = 'SETES-NFE-API-1.0'
 
-const SN101 = '101'
-const SN102_GROUP = ['102', '103', '300', '400']
+/** CFOP em que a rej. 600 não se aplica (remessa e retorno de demonstração, conserto ou reparo — MOC 7.00 anexo I, N12a-20; RF-NFE-67). */
+const REJ_600_EXEMPT_CFOP = ['5912', '5913', '5915', '5916', '6915', '6916']
 const NT_CST = ['04', '05', '06', '07', '08', '09']
 /** Os CST do grupo `PISOutr`/`COFINSOutr`, como o XSD os enumera (49 a 56, 60 a 67, 70 a 75, 98 e 99) — não é a faixa corrida 49 a 99. */
 const OUTR_CST = ['49', '50', '51', '52', '53', '54', '55', '56', '60', '61', '62', '63', '64', '65', '66', '67', '70', '71', '72', '73', '74', '75', '98', '99']
@@ -107,7 +111,8 @@ export interface NfeItemInput {
   vFreteCents: number; vSegCents: number; vDescCents: number; vOutroCents: number
   /** Valor aproximado dos tributos do item, em centavos; 0 = não vai. */
   vTotTribCents: number
-  icms: { orig: string | null; CSOSN: string | null; pCredSN: string | null; vCredICMSSN: string | null }
+  /** O ICMS registrado pelo faturamento: origem, código (CST ou CSOSN) e os campos da tabela de grupos (NFE.E7.P4). */
+  icms: NfeIcmsInput
   pis: NfePisCofinsInput
   cofins: NfePisCofinsInput
   /** Devolução (finNFe 4): a nota e o item de ORIGEM referenciados por este item (D-NE103/D-NE219). */
@@ -290,23 +295,13 @@ function itemXml(w: Writer, input: NfeInput, it: NfeItemInput, from2027: boolean
     + xmlElement('indTot', '1')
     + (simples ? simples.activityXml : ''))
 
-  // ICMS do Simples Nacional — só os grupos do perfil (S1).
-  const csosn = it.icms.CSOSN
-  let icms: string
-  if (csosn === null || csosn === undefined || csosn === '') icms = w.fail(`${p}.CSOSN`, 'Campo obrigatório vazio')
-  else if (csosn === SN101) {
-    icms = xmlGroup('ICMSSN101',
-      w.oneOf(`${p}.orig`, it.icms.orig, ['0', '1', '2', '3', '4', '5', '6', '7', '8'], 'orig') + xmlElement('CSOSN', csosn)
-      + w.req(`${p}.pCredSN`, 'pCredSN', () => dec0302a04(it.icms.pCredSN))
-      + w.req(`${p}.vCredICMSSN`, 'vCredICMSSN', () => dec1302(toCents(it.icms.vCredICMSSN))))
-  } else if (SN102_GROUP.includes(csosn)) {
-    icms = xmlGroup('ICMSSN102', w.oneOf(`${p}.orig`, it.icms.orig, ['0', '1', '2', '3', '4', '5', '6', '7', '8'], 'orig') + xmlElement('CSOSN', csosn))
-  } else icms = w.fail(`${p}.CSOSN`, `CSOSN/CST ${String(csosn).slice(0, 3)} — ${OUT_OF_FIRST_RELEASE}`)
+  // ICMS — o grupo do código, pela tabela (NFE.E7.P4): o lado (CST ou CSOSN) é o do CRT do emitente.
+  const icms = icmsGroupXml(w, p, input.emit.CRT, it.icms)
 
   const pis = pisCofinsXml(w, `${p}.pis`, 'PIS', it.pis)
   const cofins = pisCofinsXml(w, `${p}.cofins`, 'COFINS', it.cofins)
   const imposto = xmlGroup('imposto',
-    (it.vTotTribCents === 0 ? '' : cents('vTotTrib', it.vTotTribCents, false, 'vTotTrib')) + xmlGroup('ICMS', icms) + pis.xml + cofins.xml + (simples ? simples.group : ''))
+    (it.vTotTribCents === 0 ? '' : cents('vTotTrib', it.vTotTribCents, false, 'vTotTrib')) + xmlGroup('ICMS', icms.xml) + pis.xml + cofins.xml + (simples ? simples.group : ''))
 
   // Devolução: a referência POR ITEM (chave + nItem da origem) é o último filho do `det`.
   let reference = ''
@@ -328,7 +323,7 @@ function itemXml(w: Writer, input: NfeInput, it: NfeItemInput, from2027: boolean
     xml: xmlGroup('det', prod + imposto + reference, nItemAttribute(it.numbered)),
     totals: {
       vProd: safe(it.vProdCents), vDesc: safe(it.vDescCents), vFrete: safe(it.vFreteCents), vSeg: safe(it.vSegCents), vOutro: safe(it.vOutroCents),
-      vBC: 0, vICMS: 0, vBCST: 0, vST: 0, vFCP: 0, vFCPST: 0, vIPI: 0, vPIS: pis.cents, vCOFINS: cofins.cents, vTotTrib: safe(it.vTotTribCents),
+      ...icms.written, vIPI: 0, vPIS: pis.cents, vCOFINS: cofins.cents, vTotTrib: safe(it.vTotTribCents),
     },
     simples: simples ? simples.cents : null,
   }
@@ -360,7 +355,7 @@ function assertShape(input: NfeInput): void {
       if (!need(isObject(it), p)) return
       need(isObject(it.numbered) && Number.isInteger(it.numbered.itemId) && Number.isInteger(it.numbered.nItem), `${p}.numbered`)
       texts(it, p, ['cProd', 'cEAN', 'xProd', 'NCM', 'CEST', 'indEscala', 'CNPJFab', 'CFOP', 'uCom', 'qCom', 'vUnCom', 'cEANTrib', 'uTrib', 'qTrib', 'vUnTrib'])
-      if (need(isObject(it.icms), `${p}.icms`)) texts(it.icms, `${p}.icms`, ['orig', 'CSOSN', 'pCredSN', 'vCredICMSSN'])
+      if (need(isObject(it.icms), `${p}.icms`)) texts(it.icms, `${p}.icms`, ['orig', 'code', 'motDesICMS', ...ICMS_FIELD_TAGS])
       if (it.simples !== null && it.simples !== undefined && need(isObject(it.simples), `${p}.simples`)) texts(it.simples, `${p}.simples`, ['activity', 'classification', 'ibsRate', 'cbsRate'])
       for (const tax of ['pis', 'cofins'] as const) if (need(isObject(it[tax]), `${p}.${tax}`)) texts(it[tax], `${p}.${tax}`, ['CST', 'vBC', 'pAliq', 'value'])
       if (it.origin !== null && it.origin !== undefined && need(isObject(it.origin), `${p}.origin`)) need(typeof it.origin.accessKey === 'string' && isObject(it.origin.numbered), `${p}.origin`)
@@ -456,7 +451,16 @@ export function buildNfeXml(input: NfeInput, accessKey: string): { xml: string; 
 
   // ---- det --------------------------------------------------------------------------------------------------------------------------
   const built = input.items.map(it => itemXml(w, input, it, from2027))
-  if (ieDest === '9' && input.tpNF === '1' && input.items.some(it => it.icms.CSOSN === SN101)) w.fail('dest.indIEDest', 'CSOSN 101 não é aceito para destinatário não contribuinte (rej. 600)')
+  // Rej. 600 (RF-NFE-67): a não contribuinte, na nota de saída, só os CSOSN que a tabela marca (102, 103, 300, 400 e 500); fora os CFOP de
+  // demonstração, conserto e reparo. A exceção do MEI (5904 e 6904) é do CRT 4, que o NFE.E7.P2 abre.
+  if (ieDest === '9' && input.tpNF === '1') {
+    const refusedCodes = new Set<string>()
+    for (const it of input.items) {
+      const found = icmsGroupOf(input.emit.CRT, it.icms.code)
+      if (found.ok && found.spec.side === 'CSOSN' && !found.spec.nonContributor && !REJ_600_EXEMPT_CFOP.includes(it.CFOP ?? '')) refusedCodes.add(it.icms.code as string)
+    }
+    for (const code of refusedCodes) w.fail('dest.indIEDest', `CSOSN ${code} não é aceito para destinatário não contribuinte (rej. 600)`)
+  }
 
   // ---- pagamento e cobrança ---------------------------------------------------------------------------------------------------------
   const isReturn = input.finNFe === '4'

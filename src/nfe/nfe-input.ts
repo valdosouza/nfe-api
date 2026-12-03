@@ -200,7 +200,18 @@ export function nfeInputFromFacts(src: NfeInputSources): NfeInput {
       vFreteCents: cents(v, `${p}.vFrete`, it.icms.freightValue, 'Frete'), vSegCents: cents(v, `${p}.vSeg`, it.icms.insuranceValue, 'Seguro'),
       vDescCents, vOutroCents: cents(v, `${p}.vOutro`, it.icms.expensesValue, 'Outras despesas'),
       vTotTribCents: cents(v, `${p}.vTotTrib`, it.icms.approximateTax, 'Tributos aproximados'),
-      icms: { orig: it.icms.origin, CSOSN: it.icms.cst, pCredSN: it.icms.credCalcAliq ?? '0', vCredICMSSN: it.icms.credExplValue ?? '0' },
+      // NFE.E7.P4: o registro INTEIRO do ICMS vai ao builder, campo ← coluna (levantamento da NFE.E7.P1.T2 §5.1); a tabela de grupos decide o que
+      // o código leva. O `pRedBC` é a redução da BASE (`aliq_rd_base`), nunca o diferimento (`NFE-API#3`); o `pST` do retido vem da linha do FCP.
+      icms: {
+        orig: it.icms.origin, code: it.icms.cst, motDesICMS: it.icms.discharge === null ? null : String(it.icms.discharge),
+        modBC: it.icms.determBase, pRedBC: it.icms.aliqRdBase, vBC: it.icms.baseValue, pICMS: it.icms.aliq, vICMS: it.icms.value,
+        vICMSOp: it.icms.operationValue, pDif: it.icms.deferredAliq, vICMSDif: it.icms.deferredValue,
+        vBCFCP: it.fcp?.vbcfcp ?? null, pFCP: it.fcp?.pfcp ?? null, vFCP: it.fcp?.vfcp ?? null,
+        modBCST: it.icms.determBaseSt, pMVAST: it.icms.mva, pRedBCST: it.icms.aliqRdBaseSt, vBCST: it.icms.baseValueSt, pICMSST: it.icms.aliqSt, vICMSST: it.icms.valueSt,
+        vBCFCPST: it.fcp?.vbcfcpst ?? null, pFCPST: it.fcp?.pfcpst ?? null, vFCPST: it.fcp?.vfcpst ?? null,
+        vBCSTRet: it.icms.withheldBaseValueSt, pST: it.fcp?.pst ?? null, vICMSSTRet: it.icms.withheldValueSt,
+        pCredSN: it.icms.credCalcAliq ?? '0', vCredICMSSN: it.icms.credExplValue ?? '0',
+      },
       pis: pisCofins(v, `${p}.pis`, 'PIS', it.pis), cofins: pisCofins(v, `${p}.cofins`, 'COFINS', it.cofins),
       origin, ...(simples !== undefined ? { simples } : {}),
     })

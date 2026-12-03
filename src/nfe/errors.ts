@@ -34,6 +34,9 @@ export const NfeErrors = Object.freeze({
 /** Motivo (dentro de `fields[].message`) do que o builder do 1º release não escreve — nunca XML incompleto. */
 export const OUT_OF_FIRST_RELEASE = 'fora-do-primeiro-release'
 
+/** Motivo (dentro de `fields[].message`) do código de ICMS que não é do regime do emitente: CST com CRT 1 ou 4, CSOSN com CRT 2 ou 3 (rej. 590 e 591 — RF-NFE-96; NFE.E7.P4). */
+export const ICMS_CODE_OUT_OF_REGIME = 'codigo-icms-fora-do-regime'
+
 /** Teto de campos num erro com lista (uma nota com milhares de itens ruins não devolve um corpo de centenas de KB). */
 export const MAX_FIELDS = 50
 

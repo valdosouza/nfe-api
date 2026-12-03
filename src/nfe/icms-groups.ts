@@ -11,6 +11,9 @@
  *
  * Fora da tabela, porque o ERP Desktop não emite: ICMS02, 15, 53 e 61 (monofásicos), ICMSPart, ICMSST e ICMSPrevistoPagtoAntecip.
  */
+import { xmlElement, xmlGroup } from 'fiscal-api'
+import { ICMS_CODE_OUT_OF_REGIME } from './errors'
+import { dec0302a04, dec1302, FormatError, parseDecimal, toCents } from './formats'
 
 export type IcmsSide = 'CST' | 'CSOSN'
 
@@ -135,4 +138,112 @@ export function icmsGroupOf(crt: unknown, code: unknown): IcmsLookup {
   const found = INDEX.get(`${side}|${code}`)
   if (found) return { ok: true, line: found.line, spec: found.spec }
   return { ok: false, reason: INDEX.has(`${side === 'CST' ? 'CSOSN' : 'CST'}|${code}`) ? 'other-side' : 'unknown', side }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------
+// O ESCRITOR do grupo (mudança 3 da ficha): percorre os trechos da linha — nenhum `if` por código
+// ---------------------------------------------------------------------------------------------------------------------------------------
+
+/** O ICMS do item como o builder o recebe: a origem, o código (CST ou CSOSN, como o faturamento gravou) e os campos da tabela, em texto decimal. */
+export type NfeIcmsInput = {
+  orig: string | null
+  /** CST ou CSOSN — a mesma coluna do registro; o lado sai do CRT do emitente. */
+  code: string | null
+  /** Motivo da desoneração (`tb_order_item_icms.discharge`). Com valor = recusa: a web não grava o `vICMSDeson` (`NFE-API#5`, S1 da ficha; o NFE.E7.P7 o escreve). */
+  motDesICMS?: string | null
+} & { [K in IcmsFieldTag]?: string | null }
+
+/** O que o grupo ESCREVEU, em centavos — o `ICMSTot` é a soma disto (D-NE27). */
+export interface IcmsWrittenCents { vBC: number; vICMS: number; vBCST: number; vST: number; vFCP: number; vFCPST: number }
+
+/** Quem recolhe as recusas (o `Writer` do builder): a falha de um campo vira uma linha da lista e o XML daquele campo fica vazio. */
+export interface IcmsRefusalSink {
+  fail(field: string, message: string): ''
+  try(field: string, fn: () => string): string
+}
+
+const ORIG = ['0', '1', '2', '3', '4', '5', '6', '7', '8']
+const MOD_BC = ['0', '1', '2', '3']
+const MOD_BC_ST = ['0', '1', '2', '3', '4', '5', '6']
+
+/** Valor registrado maior que zero; ilegível conta como "tem valor" (o campo o recusa ao ser escrito, nunca some calado). */
+const positive = (text: unknown): boolean => {
+  if (text === null || text === undefined || text === '') return false
+  try { return parseDecimal(text).units > 0n } catch (e) { if (e instanceof FormatError) return true; throw e }
+}
+
+const CONDITIONS: Readonly<Record<IcmsCondition, (i: NfeIcmsInput) => boolean>> = {
+  bc: i => positive(i.vBC) || positive(i.vICMS),
+  st: i => positive(i.vBCST) || positive(i.vICMSST),
+  fcp: i => positive(i.vFCP),
+  fcpst: i => positive(i.vFCPST),
+  dif: i => positive(i.pDif),
+  cred: i => positive(i.pCredSN),
+}
+
+/** O texto do campo no tipo do leiaute; `null` = o campo não vai (só no `rateOpt`). */
+function formatField(kind: IcmsFieldKind, value: string | null | undefined, onCents: (cents: number) => void): string | null {
+  if (kind === 'money') { const cents = toCents(value); onCents(cents); return dec1302(cents) }
+  if (kind === 'modBC' || kind === 'modBCST') {
+    if (value === null || value === undefined || value === '') throw new FormatError('vazio', 'valor ausente')
+    if (!(kind === 'modBC' ? MOD_BC : MOD_BC_ST).includes(value)) throw new FormatError('texto-invalido', 'fora do domínio do leiaute')
+    return value
+  }
+  if (kind === 'rateOpt' && !positive(value)) return null
+  const text = dec0302a04(value)
+  if (kind === 'rateMax100') { const d = parseDecimal(text); if (d.units > 100n * 10n ** BigInt(d.scale)) throw new FormatError('texto-invalido', 'percentual acima de 100') }
+  if (kind === 'rateNonZero' && !positive(value)) throw new FormatError('zero', 'percentual zero num bloco que só sai com valor')
+  return text
+}
+
+/** Os campos de VALOR que compõem o `ICMSTot`: registrado com valor e não escrito pelo grupo = recusa (nunca some calado). */
+const TOTAL_OF: readonly (readonly [IcmsFieldTag, keyof IcmsWrittenCents, string])[] = [
+  ['vICMS', 'vICMS', 'ICMS próprio'], ['vICMSST', 'vST', 'ICMS ST'], ['vFCP', 'vFCP', 'FCP'], ['vFCPST', 'vFCPST', 'FCP-ST'],
+]
+const BASE_OF: readonly (readonly [IcmsFieldTag, keyof IcmsWrittenCents])[] = [['vBC', 'vBC'], ['vBCST', 'vBCST']]
+
+/**
+ * O grupo de ICMS do item (o filho de `imposto/ICMS`), pela tabela. `path` = o prefixo do item na recusa (`det[10]`). Recusas (na lista de
+ * quem chama): código vazio, do outro regime ou fora da tabela (`<path>.icms.code`); campo obrigatório do grupo ausente ou fora do tipo
+ * (`<path>.<tag>`); ST retido sem registro no 60 e no 500 e motivo de desoneração preenchido (`NFE-API#5`); imposto registrado com valor
+ * que o grupo do código não leva.
+ */
+export function icmsGroupXml(sink: IcmsRefusalSink, path: string, crt: unknown, icms: NfeIcmsInput): { xml: string; written: IcmsWrittenCents } {
+  const written: IcmsWrittenCents = { vBC: 0, vICMS: 0, vBCST: 0, vST: 0, vFCP: 0, vFCPST: 0 }
+  const found = icmsGroupOf(crt, icms.code)
+  if (!found.ok) {
+    const code = String(icms.code).slice(0, 3)
+    if (found.reason === 'empty') sink.fail(`${path}.icms.code`, 'Campo obrigatório vazio')
+    else if (found.reason === 'other-side') sink.fail(`${path}.icms.code`, `Código ${code} não é do regime do emitente (CRT ${String(crt).slice(0, 1)} usa ${found.side}) — ${ICMS_CODE_OUT_OF_REGIME}`)
+    else if (found.reason === 'unknown') sink.fail(`${path}.icms.code`, `Código ${code} fora da tabela de grupos de ICMS (${found.side})`)
+    // `no-regime`: o CRT já foi recusado no campo dele — sem recusa em dobro.
+    return { xml: '', written }
+  }
+  const spec = found.spec
+  if (positive(icms.motDesICMS)) sink.fail(`${path}.motDesICMS`, 'Motivo de desoneração no registro sem o valor do ICMS desonerado (NFE-API#5)')
+  if (spec.requiresRet && !(positive(icms.vBCSTRet) || positive(icms.vICMSSTRet))) {
+    sink.fail(`${path}.vICMSSTRet`, `ICMS ST retido sem registro do faturamento (grupo ${spec.group}; NFE-API#5)`)
+    return { xml: '', written }
+  }
+  const totalTags = new Map<IcmsFieldTag, keyof IcmsWrittenCents>([...TOTAL_OF.map(t => [t[0], t[1]] as const), ...BASE_OF])
+  const tried = new Set<IcmsFieldTag>()                                    // o campo que o grupo leva: se falhar, a recusa é a do campo, sem outra em dobro
+  let inner = sink.try(`${path}.orig`, () => {
+    if (icms.orig === null || icms.orig === undefined || icms.orig === '') throw new FormatError('vazio', 'valor ausente')
+    if (!ORIG.includes(icms.orig)) throw new FormatError('texto-invalido', 'fora do domínio do leiaute')
+    return xmlElement('orig', icms.orig)
+  }) + xmlElement(spec.side, icms.code as string)
+  for (const segment of spec.segments) {
+    if (!segment.when.every(c => CONDITIONS[c](icms))) continue
+    for (const [tag, kind] of segment.fields) {
+      tried.add(tag)
+      inner += sink.try(`${path}.${tag}`, () => {
+        const text = formatField(kind, icms[tag], cents => { const total = totalTags.get(tag); if (total) written[total] = cents })
+        return text === null ? '' : xmlElement(tag, text)
+      })
+    }
+  }
+  for (const [tag, , label] of TOTAL_OF) {
+    if (!tried.has(tag) && positive(icms[tag])) sink.fail(`${path}.${tag}`, `${label} registrado com valor, e o grupo ${spec.group} (código ${icms.code}) não o leva`)
+  }
+  return { xml: xmlGroup(spec.group, inner), written }
 }

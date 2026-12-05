@@ -5,10 +5,14 @@
 //  - o texto exato da view na 003 (o contrato da ficha §3);
 //  - a 001 intacta: a `vw_invoice_number_void` e a regra da coluna gerada `withdrawn` (a view nova DEPENDE dela);
 //  - os casos INU-013 a INU-021 do parecer fiscal, avaliados pela regra e pelo filtro LIDOS do texto da 001 e da 003 — prova que o texto
-//    publicado diz a regra da tabela, não que o motor a executa.
+//    publicado diz a regra da tabela, não que o motor a executa;
+//  - a sonda do boot (NFE-API#8): as colunas dela são as da 003 e ela é instrução DIRETA do `main` do `server.ts`, depois das migrations
+//    e da conferência da habilitação, antes de ouvir a porta.
 import fs from 'fs'
 import path from 'path'
+import ts from 'typescript'
 import { splitStatements } from 'fiscal-api'
+import { NUMBER_VOIDED_COLUMNS, NUMBER_VOIDED_VIEW, assertNumberVoidedViewReadable } from '../nfe/number-voided'
 
 const SQL_DIR = path.resolve(__dirname, '..', 'migrations', 'sql')
 const read = (f: string) => fs.readFileSync(path.join(SQL_DIR, f), 'utf8')
@@ -123,5 +127,64 @@ describe('NFE.E6.P6 — os casos INU-013 a INU-021 (parecer do fiscal-tributacao
   })
   it('INU-021: apagada (`deleted` S) — não aparece', () => {
     expect(view([row({ deleted: 'S' })])).toEqual([])
+  })
+})
+
+// ---------------------------------------------------------------------------------------------------------------------------------------
+describe('NFE.E6.P6 — a sonda do boot da view nova (NFE-API#8)', () => {
+  it('a constante e as colunas da sonda são o nome e a lista publicados pela 003, na ordem', () => {
+    expect(NUMBER_VOIDED_VIEW).toBe('vw_invoice_number_voided')
+    expect(SQL_003.startsWith(`CREATE OR REPLACE VIEW \`${NUMBER_VOIDED_VIEW}\` AS `)).toBe(true)
+    expect([...NUMBER_VOIDED_COLUMNS]).toEqual(publishedColumns(SQL_003))
+    expect(Object.isFrozen(NUMBER_VOIDED_COLUMNS)).toBe(true)
+  })
+
+  it('manda UM SELECT das nove colunas da view no banco fiscal, sem ler linha', async () => {
+    const q = { query: jest.fn().mockResolvedValue([[], []]) }
+    await assertNumberVoidedViewReadable(q, 'fiscal_api')
+    expect(q.query).toHaveBeenCalledTimes(1)
+    expect(q.query.mock.calls[0]).toEqual(['SELECT `tb_institution_id`, `id`, `model`, `serie`, `number_from`, `number_to`, `environment`, `dh_recbto`, `protocol` FROM `fiscal_api`.`vw_invoice_number_voided` WHERE 1 = 0'])
+  })
+
+  it('falha ALTO quando a view não responde, com o código do erro e a migration que falta', async () => {
+    const q = { query: jest.fn().mockRejectedValue(Object.assign(new Error('Table does not exist'), { code: 'ER_NO_SUCH_TABLE' })) }
+    await expect(assertNumberVoidedViewReadable(q, 'fiscal_api')).rejects.toThrow(/fiscal_api\.vw_invoice_number_voided.*ER_NO_SUCH_TABLE.*migration 003/)
+  })
+
+  it('recusa nome de banco fora da regra do núcleo antes de montar o SQL', async () => {
+    const q = { query: jest.fn() }
+    await expect(assertNumberVoidedViewReadable(q, 'fiscal_api`; DROP')).rejects.toThrow(/Banco fiscal inválido/)
+    expect(q.query).not.toHaveBeenCalled()
+  })
+
+  // molde: `deploy-e1-p9.test.ts` (por AST — uma chamada condicional, comentada ou em função auxiliar não conta)
+  const SERVER = path.resolve(__dirname, '..', 'server.ts')
+  const raw = fs.readFileSync(SERVER, 'utf8')
+  const source = ts.createSourceFile('server.ts', raw, ts.ScriptTarget.Latest, true)
+  const printer = ts.createPrinter({ removeComments: true })
+  const text = (n: ts.Node) => printer.printNode(ts.EmitHint.Unspecified, n, source).replace(/\s+/g, ' ')
+  const main = source.statements.find((s): s is ts.FunctionDeclaration => ts.isFunctionDeclaration(s) && s.name?.text === 'main')
+  const direct = (main?.body?.statements ?? []).map(text)
+
+  it('no `server.ts`, a sonda é instrução DIRETA de `main`, uma vez, depois das migrations e da habilitação, antes de ouvir', () => {
+    const pos = (stmt: string) => { const i = direct.indexOf(stmt); expect([stmt, i >= 0]).toEqual([stmt, true]); return i }
+    const migrations = pos('const applied = await runMigrations(ctx.db, MIGRATION_SETS);')
+    const issuer = pos('await assertIssuerViewReadable(ctx.pool, ctx.fiscalDb);')
+    const voided = pos('await assertNumberVoidedViewReadable(ctx.pool, ctx.fiscalDb);')
+    const listen = direct.findIndex(s => s.includes('.listen('))
+    expect(voided).toBeGreaterThan(Math.max(migrations, issuer))
+    expect(listen).toBeGreaterThan(voided)
+    const code = printer.printFile(source)
+    expect(code.split('assertNumberVoidedViewReadable(').length - 1).toBe(1)
+  })
+
+  it('o nome da sonda vem de `./nfe/number-voided`, sem apelido', () => {
+    const imported = new Map<string, string>()
+    for (const s of source.statements) {
+      if (!ts.isImportDeclaration(s) || !ts.isStringLiteral(s.moduleSpecifier)) continue
+      const named = s.importClause?.namedBindings
+      if (named && ts.isNamedImports(named)) for (const el of named.elements) imported.set(el.name.text, `${s.moduleSpecifier.text}:${(el.propertyName ?? el.name).text}`)
+    }
+    expect(imported.get('assertNumberVoidedViewReadable')).toBe('./nfe/number-voided:assertNumberVoidedViewReadable')
   })
 })

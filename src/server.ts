@@ -10,6 +10,7 @@ import { KeyProof } from './key-proof'
 import { MIGRATION_SETS } from './migrations'
 import { assertMerchandiseVoiceDomainsEnforced, assertMerchandiseStrictSession } from './nfe/voice-family'
 import { assertNumberVoidDomainsEnforced, assertNumberVoidUniqueKeys } from './nfe/number-void'
+import { assertNumberVoidedViewReadable } from './nfe/number-voided'
 import { assertNfeNotRegisteredColumn } from './nfe/not-registered'
 import { assertCorsOrigins } from './cors-origins'
 import { assertOpsAlertConfigured } from './mail/ops-alert'
@@ -46,8 +47,11 @@ async function main(): Promise<void> {
   await assertFamilyViewsReadable(ctx.pool, ctx.fiscalDb, [MERCHANDISE_VOICE_READING])
   await assertWithdrawnRangesViewReadable(ctx.pool, ctx.fiscalDb)   // D-NE161: a view das faixas retiradas responde ao SELECT publicado
   // D-NE170 (migration 007 do núcleo 5.0.0): a habilitação por modelo publicada ao ERP — a TERCEIRA view que o `ops/grants.sql` daqui
-  // concede ao setes-api; o boot confere as três (gate da DEPLOY.E1.P9: `_migrations` marcada e view ausente não passa calada)
+  // concede ao setes-api; o boot confere todas (gate da DEPLOY.E1.P9: `_migrations` marcada e view ausente não passa calada)
   await assertIssuerViewReadable(ctx.pool, ctx.fiscalDb)
+  // NFE.E6.P6 (migration 003, NFE-API#8): a QUARTA view concedida — as faixas inutilizadas que o fisco aceitou, lidas pelo ERP web
+  // (fiscal-api:FAMILIA.E5.P9). A nfe-api não a lê; a sonda é local até a nfe-api adotar o núcleo com o leitor
+  await assertNumberVoidedViewReadable(ctx.pool, ctx.fiscalDb)
   // DEPLOY.E1.P13 (núcleo 5.3.0, migration 009, D-F237; gêmea: nfse-api 32cab45): os domínios da credencial SMTP do cliente (a tabela da 009) pelo
   // CHECK de nome certo. DEPOIS das migrations e ANTES da conferência do CSRT (a recusa do código do fornecedor no dev não mascara a sonda) e da prova da
   // chave (que lê a tabela da 009 — o cofre tem dois donos). Esta API ainda não lê nem grava a senha: a credencial é da NFE.E6.P4.

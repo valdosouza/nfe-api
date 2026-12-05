@@ -41,8 +41,12 @@ describe('o descritor da NF-e × o DDL da família', () => {
     expect(tablesCreated).toContain(NUMBER_VOID_TABLE)
     expect(mainFrom(viewBody('vw_invoice_number_void'))).toBe(NUMBER_VOID_TABLE)
   })
-  it('D-NE160: as views da família são SÓ a de tentativas e a das faixas retiradas — nenhuma view de vozes', () => {
-    expect(views.sort()).toEqual(['vw_invoice_merchandise_transmission', 'vw_invoice_number_void'])
+  it('NFE.E6.P6 (D-NE304): a view das faixas que o fisco aceitou também está sobre a tabela das faixas (fora da convenção `vw_<x>` ↔ `tb_<x>` do D-NE76, que é do catálogo de leituras de voz)', () => {
+    expect(mainFrom(viewBody('vw_invoice_number_voided'))).toBe(NUMBER_VOID_TABLE)
+    expect(joins(viewBody('vw_invoice_number_voided'))).toEqual([])
+  })
+  it('D-NE160: as views da família são SÓ a de tentativas e as duas das faixas (retiradas e aceitas pelo fisco) — nenhuma view de vozes', () => {
+    expect(views.sort()).toEqual(['vw_invoice_merchandise_transmission', 'vw_invoice_number_void', 'vw_invoice_number_voided'])
     expect(tablesCreated.sort()).toEqual(['tb_invoice_merchandise_transmission', 'tb_invoice_merchandise_transmission_event', 'tb_invoice_number_void'])
   })
 })

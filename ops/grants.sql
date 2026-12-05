@@ -21,7 +21,8 @@
 --
 -- 2. Usuário do setes-api lê a voz, a NUMERAÇÃO e a HABILITAÇÃO da NF-e SÓ pelas VIEWs publicadas (contrato — D-F15), nunca as tabelas
 --    internas. GRANT MÍNIMO (parecer do guardião da NE-2, §15.3-6.3 — "só a view de TENTATIVAS, e só com o leitor"; a view de VOZES não
---    nasce — D-NE160). JANELA DA NE-6 ABERTA (DEPLOY.E1.P10 — núcleo 5.0.0, fiscal-api:FAMILIA.E5.P3; PM-9): as três linhas estão VIVAS.
+--    nasce — D-NE160). JANELA DA NE-6 ABERTA (DEPLOY.E1.P10 — núcleo 5.0.0, fiscal-api:FAMILIA.E5.P3; PM-9): as três linhas estão VIVAS;
+--    a quarta veio com a NFE.E6.P6 (PM-19, D-NE304).
 --      - `vw_invoice_merchandise_transmission` — o plano de cancelamento, a prova, a pendência do efeito e o selo (`readFamilyTransmissions`
 --        do núcleo) leem dela; a família está no catálogo `VOICE_READINGS` desde o núcleo 5.0.0 (D-NE158) e o boot do setes-api confere
 --        cada view da LISTA que ele passar (D-F113 — no 5.0.0 a conferência não tem lista padrão);
@@ -29,31 +30,36 @@
 --        `numbering/` de `fiscal-api/reading` (D-NE161);
 --      - `vw_establishment_issuer` — a habilitação por modelo (`environment`, `cutover_at`), lida JUNTO das faixas ao cunhar (D-NE170). A
 --        view é do NÚCLEO (migration 007 dele); a linha fica AQUI porque quem a lê é o leitor da NF-e — a seção 2 do nfse-api/ops/grants.sql
---        fica só com a view de tentativas da NFS-e e aponta para cá (combinado nfe-api × nfse-api, 2026-11-22).
+--        fica só com a view de tentativas da NFS-e e aponta para cá (combinado nfe-api × nfse-api, 2026-11-22);
+--      - `vw_invoice_number_voided` — só as faixas que o fisco ACEITOU (102 ou 563), com a data da resposta (só no 102 — NFE-API#6) e o
+--        protocolo (D-NE305): o ERP web grava a inutilizada na tabela de controle de sequência só com o aceite (D-NE301). Migration 003
+--        desta API; leitor = `fiscal-api:FAMILIA.E5.P9` (o setes-api, `setes-api:NFE.E1.P8`). A `vw_invoice_number_void` fica como está.
 --    As views são SQL SECURITY DEFINER (definidor = quem rodou a migration, o 'fiscal_api'): o SELECT na view basta.
---    QUANDO aplicar: DEPOIS das migrations (núcleo 001–007 + nfe-api 001 — as três views têm de existir) e ANTES de reiniciar o setes-api
---    com o núcleo 5.0.0. Os três comandos NÃO são atômicos: sem a 007 do núcleo, dois aplicam e o terceiro falha.
+--    QUANDO aplicar: DEPOIS das migrations (núcleo 001–007 + nfe-api 001 a 003 — as quatro views têm de existir) e ANTES de reiniciar o
+--    setes-api com o núcleo 5.0.0 (a quarta, antes do setes-api com o leitor do FAMILIA.E5.P9). Os quatro comandos NÃO são atômicos: sem
+--    a 007 do núcleo ou sem a 003 daqui, os outros aplicam e o da view que falta falha.
 --    PRÉ-CONDIÇÃO, conferida ANTES de rodar: o usuário 'setes_api'@'%' JÁ EXISTE na instância —
 --        SELECT 1 FROM mysql.user WHERE user = 'setes_api' AND host = '%'      (tem de devolver uma linha).
 --    Sem a linha, NÃO rodar esta seção (o dev de hoje não tem o usuário — lá o setes-api conecta com outro): em MariaDB e no MySQL 5.7,
 --    com a sessão do administrador sem NO_AUTO_CREATE_USER no sql_mode, um GRANT a usuário inexistente CRIA a conta SEM SENHA em '%', já
---    com o SELECT das três views (no MySQL 8 o GRANT falha). O usuário nasce na seção 2 do nfse-api/ops/grants.sql (com a senha dele).
---    O nome do banco é FIXO aqui (`fiscal_api`); instância com outro `FISCAL_DB_NAME` troca o nome nas três linhas (com o nome errado o
+--    com o SELECT das quatro views (no MySQL 8 o GRANT falha). O usuário nasce na seção 2 do nfse-api/ops/grants.sql (com a senha dele).
+--    O nome do banco é FIXO aqui (`fiscal_api`); instância com outro `FISCAL_DB_NAME` troca o nome nas quatro linhas (com o nome errado o
 --    GRANT falha alto — objeto inexistente —, nunca concede outra coisa).
 --    O setes-api que conferir o catálogo INTEIRO precisa também da view de tentativas da NFS-e (seção 2 do nfse-api/ops/grants.sql).
---    Conferência depois de rodar: `SHOW GRANTS FOR 'setes_api'@'%'` lista os três SELECT; pela conexão dele, `SELECT 1 FROM
+--    Conferência depois de rodar: `SHOW GRANTS FOR 'setes_api'@'%'` lista os quatro SELECT; pela conexão dele, `SELECT 1 FROM
 --    fiscal_api.vw_establishment_issuer LIMIT 1` passa e `SELECT 1 FROM fiscal_api.tb_establishment_issuer LIMIT 1` é recusado (1142).
---    Cerca: `src/__tests__/deploy-e1-p10.test.ts` — os comandos vivos deste arquivo são EXATAMENTE estes três; linha nova = decisão.
+--    Cerca: `src/__tests__/deploy-e1-p10.test.ts` — os comandos vivos deste arquivo são EXATAMENTE estes quatro; linha nova = decisão.
 --    Toda linha de comentário começa por dois hifens E UM ESPAÇO (sem o espaço o MySQL não a trata como comentário — a cerca recusa).
 GRANT SELECT ON `fiscal_api`.`vw_invoice_merchandise_transmission` TO 'setes_api'@'%';
 GRANT SELECT ON `fiscal_api`.`vw_invoice_number_void` TO 'setes_api'@'%';
 GRANT SELECT ON `fiscal_api`.`vw_establishment_issuer` TO 'setes_api'@'%';
+GRANT SELECT ON `fiscal_api`.`vw_invoice_number_voided` TO 'setes_api'@'%';
 
 -- 3. Conferência (critério §12.8-2) — pela conexão do 'fiscal_api': um INSERT em setes_<cliente>.tb_invoice_event tem que dar
 --    ER_TABLEACCESS_DENIED_ERROR; um SELECT … FOR UPDATE em setes_<cliente>.tb_invoice tem que passar; `npm run db:migrate` da nfe-api
---    cria as três tabelas e as duas views da família no `fiscal_api`; o boot da nfe-api passa pelas sondas (`assertMerchandiseVoiceDomainsEnforced`,
---    `assertNumberVoidDomainsEnforced`) e pela conferência das duas views (`assertFamilyViewsReadable([MERCHANDISE_VOICE_READING])`,
---    `assertWithdrawnRangesViewReadable`).
+--    cria as três tabelas e as três views da família no `fiscal_api`; o boot da nfe-api passa pelas sondas (`assertMerchandiseVoiceDomainsEnforced`,
+--    `assertNumberVoidDomainsEnforced`) e pela conferência das quatro views (`assertFamilyViewsReadable([MERCHANDISE_VOICE_READING])`,
+--    `assertWithdrawnRangesViewReadable`, `assertIssuerViewReadable` e `assertNumberVoidedViewReadable` — esta da 003, NFE-API#8).
 --    D-F53: as PROVAS da NE-2 rodaram num banco DESCARTÁVEL `fiscal_api_adv_ne2` (GRANT `fiscal\_api\_adv%` da seção 1b do nfse-api/ops/grants.sql),
 --    apagado ao final — o `fiscal_api` real recebe a 001 só na publicação (D-NE168, `db:migrate` da nfe-api).
 --

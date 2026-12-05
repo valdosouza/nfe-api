@@ -22,10 +22,10 @@ O núcleo `fiscal-api` entra AQUI só pelo **pacote versionado** `vendor/fiscal-
 `setes_central.vw_user_link` pelo institution, usuário e schema do token + o `iat` — D-EA7): revogada = 401 `SESSION_REVOKED`, banco fora = 503
 `SESSION_UNAVAILABLE`; `isAdmin` lê o perfil VIVO (o `role` do token é ignorado); o boot confere a view (`assertSessionViewReadable`) antes do `listen`.
 Prova: `src/__tests__/acesso-e1-p1-sessao-viva.test.ts` (lê o vetor da auth-api em `AUTH_API_DIR` e o GRANT em `NFSE_API_DIR/ops/grants.sql`).
-**GRANT da janela da NE-6** (DEPLOY.E1.P10, PM-9): o `ops/grants.sql` §2 concede ao `setes_api` SÓ o SELECT das três views publicadas —
-`vw_invoice_merchandise_transmission`, `vw_invoice_number_void` e `vw_establishment_issuer` (esta é do núcleo, mas a linha fica aqui: quem a lê é
-o leitor da NF-e); cerca `src/__tests__/deploy-e1-p10.test.ts` (os comandos vivos do arquivo são exatamente os três; linha nova = decisão). O
-script é rodado por um administrador na implantação, depois das migrations e antes de reiniciar o setes-api com o núcleo 5.0.0.
+**GRANT da janela da NE-6** (DEPLOY.E1.P10, PM-9; a quarta linha na NFE.E6.P6, PM-19): o `ops/grants.sql` §2 concede ao `setes_api` SÓ o SELECT das quatro views publicadas —
+`vw_invoice_merchandise_transmission`, `vw_invoice_number_void`, `vw_establishment_issuer` (esta é do núcleo, mas a linha fica aqui: quem a lê é
+o leitor da NF-e) e `vw_invoice_number_voided` (só as faixas que o fisco aceitou — D-NE304; leitor = `fiscal-api:FAMILIA.E5.P9`); cerca `src/__tests__/deploy-e1-p10.test.ts` (os comandos vivos do arquivo são exatamente os quatro; linha nova = decisão). O
+script é rodado por um administrador na implantação, depois das migrations (nfe-api 001 a 003) e antes de reiniciar o setes-api com o núcleo 5.0.0 (a quarta, antes do setes-api com o leitor).
 **Fonte de fatos da mercadoria e a peça do nItem** (NFE.E5.P2, NE-4 — ficha no Vault: `projetos/nfe-api/SUBJECT/NFE_SEFAZ/ficha-nfe-e5-p2-fonte-de-fatos-mercadoria.md`):
 `src/facts/merchandise-facts.ts` é o ÚNICO arquivo que conhece as tabelas do ERP (cerca D-F10 em `app.test.ts`, ampliada a produto, mercadoria,
 estoque, financeiro, transportadora, CFOP, medida e forma de pagamento). Só SELECT; escopo pelo `InvoiceRef` (o terminal nunca é literal). Cadastro
@@ -92,6 +92,14 @@ Ao concluir tarefa que gere conhecimento novo, siga `Infra-IA/skills-genericas/a
   `vw_invoice_merchandise_transmission` (projeção comum + só `dh_emission` — D-NE160) e `vw_invoice_number_void` (sem `authority_recorded` —
   D-NE161). Sem view de vozes (D-NE160). 15 CHECKs BINÁRIOS conferidos no boot pelo NOME. **Provada em banco descartável `fiscal_api_adv_ne2`**
   (`npm run prove:001`): runner idempotente, sondas, geradas + UNIQUE, registro pelo protocolo, EXPLAIN por chave, 3 colações, re-execução.
+- **Migration 002** (NFE.E6.P1 — `002_nfe_reconfirm.sql`): a coluna `nfe_not_registered_at` da tentativa (o fato "o fisco não registrou", D-NE111/D-NE235);
+  sonda `assertNfeNotRegisteredColumn` no boot.
+- **Migration 003** (NFE.E6.P6, PM-19 — `003_nfe_number_voided.sql`; D-NE301, D-NE304, D-NE305, `NFE-API#6` a `#8` no Vault): a view `vw_invoice_number_voided`,
+  só as faixas que o fisco ACEITOU (resposta 102 ou 563; a pendente e a rejeitada ficam fora), com `tb_institution_id`, `id`, `model`, `serie`, `number_from`,
+  `number_to`, `environment`, `dh_recbto` (SÓ no 102 — no 563 o `dhRecbto` é o do reenvio, sai nulo) e `protocol`; a `vw_invoice_number_void` fica como está.
+  Leitor = o ERP web (`fiscal-api:FAMILIA.E5.P9`); a nfe-api só a CONFERE no boot (`assertNumberVoidedViewReadable` de `src/nfe/number-voided.ts`, depois de
+  `assertIssuerViewReadable`). Cerca do texto: `nfe-e6-p6-voided.test.ts`; motor real: `nfe-e6-p6-voided-db.test.ts` (só com `NFE_ADV_E6P6_DB=1`, banco
+  descartável `fiscal_api_adv_e6p6_<pid>`, apagado no fim).
 - **Família** (E3 — `src/nfe/voice-family.ts`): `MERCHANDISE_VOICE_WRITE_KINDS` (= o CHECK de `kind` — teste compara), `MERCHANDISE_VOICE_FAMILY`
   (`defineVoiceFamily` — o ÚNICO lugar; cerca por AST `src/__tests__/voice-kind-fence.ts` — D-NE167), sondas `assertMerchandiseVoiceDomainsEnforced` +
   `assertNumberVoidDomainsEnforced` (`src/nfe/number-void.ts`, com `voidId` por partes).

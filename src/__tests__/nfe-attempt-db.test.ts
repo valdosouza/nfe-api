@@ -8,10 +8,10 @@
  * com linhas reais.
  */
 import path from 'path'
-import { createFiscalPool, dbConfigFromEnv, invoiceRef, mod11Ascii48, runMigrations, withInvoiceTx, WEB_TERMINAL, type FiscalDbConfig } from 'fiscal-api'
+import { createFiscalPool, dbConfigFromEnv, invoiceRef, mod11Ascii48, readWithdrawnRanges, runMigrations, withInvoiceTx, WEB_TERMINAL, type FiscalDbConfig } from 'fiscal-api'
 import { MIGRATION_SETS } from '../migrations'
 import { MERCHANDISE_TRANSMISSION_TABLE as T, MERCHANDISE_VOICE_FAMILY } from '../nfe/voice-family'
-import { attemptsOfLife, drawCnf, fillAuthorityData, fillReceipt, insertAttempt, latestAttempt, numberPolicy } from '../nfe/attempt'
+import { attemptsOfLife, drawCnf, fillAuthorityData, fillReceipt, inheritedNumberPolicy, insertAttempt, latestAttempt, numberPolicy, previousLifeAttempt } from '../nfe/attempt'
 import { assertNfeNotRegisteredColumn, recordNfeNotRegistered } from '../nfe/not-registered'
 import { voidId } from '../nfe/number-void'
 import { fillVoidAnswer, findCoveringRange, findNumberOwner, reserveRange } from '../nfe/void-range'
@@ -21,6 +21,7 @@ const CORE_MYSQL2 = require.resolve('mysql2/promise', { paths: [path.dirname(req
 
 const LIVE = process.env.NFE_ADV_E6P1_DB === '1'
 const d = LIVE ? describe : describe.skip
+if (LIVE) require('dotenv').config({ path: process.env.DOTENV_CONFIG_PATH })
 
 const DB = `fiscal_api_adv_e6p1_${process.pid}`
 const INST = 999_006
@@ -133,5 +134,28 @@ d('a tentativa da NF-e no banco descartável', () => {
     expect(await findCoveringRange(pool, INST, 'H', 1, 40, 42)).toBeNull()
     const third = await reserveRange(pool, INST, 7, { voidId: id(40, 42), environment: 'H', authorizer: 'PR', reason })
     expect([second, third]).toEqual([2, 3])
+  })
+
+  it('NFE.E6.P7: a herança do número pela vida nova com linhas e faixas reais — `life_event < ?` lê só as vidas anteriores; faixa retirada (aceita ou pendente) gera', async () => {
+    const voice = (invoiceId: number, attempt: number, kind: string, code: string) => pool.query(
+      `INSERT INTO ${EV} (tb_institution_id, tb_invoice_id, terminal, attempt, event, kind, authority_code, source, created_at, updated_at, deleted)
+       VALUES (?, ?, 0, ?, 1, ?, ?, 'P', NOW(), NOW(), 'N')`, [INST, invoiceId, attempt, kind, code])
+    // 7003: vida 1 rejeitada com o nº 50 (fora de faixa); 7004: nº 31 (faixa 30–32 aceita, 102); 7005: nº 41 (faixa 40–42 pendente, a 3ª reserva do teste anterior)
+    for (const [invoiceId, number] of [[7003, 50], [7004, 31], [7005, 41]]) {
+      await tx(invoiceId, itx => insertAttempt(itx, { ...base, ...made(() => keyOf(number, drawCnf(number))) }, null))
+      await voice(invoiceId, 1, 'R', '778')
+    }
+    const ranges = await readWithdrawnRanges(pool as never, DB, { institutionId: INST, model: '55', serie: 1, environment: 'H' })
+    const next = { serie: 1, environment: 'H' as const, isWithdrawn: (n: number) => ranges.some(r => r.numberFrom <= n && n <= r.numberTo) }
+    const prev = await previousLifeAttempt(pool, REF(7003), 2)
+    expect([prev?.attempt, prev?.lifeEvent, prev?.number, prev?.lastKind]).toEqual([1, 1, 50, 'R'])
+    expect(inheritedNumberPolicy(prev, next)).toEqual({ action: 'reuse', number: 50, serie: 1 })
+    expect(inheritedNumberPolicy(await previousLifeAttempt(pool, REF(7004), 2), next)).toEqual({ action: 'generate' })       // NUM-020 — faixa aceita
+    expect(inheritedNumberPolicy(await previousLifeAttempt(pool, REF(7005), 2), next)).toEqual({ action: 'generate' })       // NUM-021 — faixa pendente
+    // a vida atual nunca entra: na vida 1 não há vida anterior; a tentativa da vida 2 só aparece para a vida 3
+    expect(await previousLifeAttempt(pool, REF(7003), 1)).toBeNull()
+    await tx(7003, itx => insertAttempt(itx, { ...base, lifeEvent: 2, ...made(() => keyOf(50, drawCnf(50))) }, null))
+    expect((await previousLifeAttempt(pool, REF(7003), 2))?.attempt).toBe(1)
+    expect((await previousLifeAttempt(pool, REF(7003), 3))?.attempt).toBe(2)
   })
 })

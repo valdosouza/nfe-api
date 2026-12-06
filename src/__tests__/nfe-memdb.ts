@@ -71,7 +71,8 @@ export class MemDb {
       return [[{ n }], []]
     }
     if (/FROM tb_invoice_merchandise_transmission_event e JOIN/.test(s)) {
-      return [this.events.map(e => ({ attempt: e.attempt, event: e.event, kind: e.kind, authorityCode: e.authority_code, message: e.message, dh: e.dh, source: e.source })), []]
+      const ofLife = /t\.life_event = \?/.test(s) ? new Set(this.attempts.filter(a => a.lifeEvent === params[3]).map(a => a.attempt)) : null
+      return [this.events.filter(e => !ofLife || ofLife.has(e.attempt)).map(e => ({ attempt: e.attempt, event: e.event, kind: e.kind, authorityCode: e.authority_code, message: e.message, dh: e.dh, source: e.source })), []]
     }
     if (/FROM tb_invoice_merchandise_transmission t/.test(s)) {
       const view = (a: any) => {

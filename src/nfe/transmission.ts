@@ -164,7 +164,8 @@ export async function transmitInvoice(deps: NfeDeps, actor: NfeActor, ref: Invoi
     let inherited: number | null = null
     if (!latest) {
       const previous = await previousLifeAttempt(conn, ref, life)
-      if (previous) {
+      // a faixa só é lida quando, sem ela, a herança já daria o número (gate adversarial L1): a vida anterior autorizada, denegada ou em voo gera sem tocar a view
+      if (inheritedNumberPolicy(previous, { serie: facts.serie, environment, isWithdrawn: () => false }).action === 'reuse') {
         const ranges = await readWithdrawnRanges(conn as never, deps.fiscalDb, { institutionId: actor.institutionId, model: '55', serie: facts.serie, environment })
         const heir = inheritedNumberPolicy(previous, { serie: facts.serie, environment, isWithdrawn: n => ranges.some(r => r.numberFrom <= n && n <= r.numberTo) })
         if (heir.action === 'reuse') inherited = heir.number

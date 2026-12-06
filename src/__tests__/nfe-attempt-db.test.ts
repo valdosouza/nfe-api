@@ -140,8 +140,11 @@ d('a tentativa da NF-e no banco descartável', () => {
     const voice = (invoiceId: number, attempt: number, kind: string, code: string) => pool.query(
       `INSERT INTO ${EV} (tb_institution_id, tb_invoice_id, terminal, attempt, event, kind, authority_code, source, created_at, updated_at, deleted)
        VALUES (?, ?, 0, ?, 1, ?, ?, 'P', NOW(), NOW(), 'N')`, [INST, invoiceId, attempt, kind, code])
-    // 7003: vida 1 rejeitada com o nº 50 (fora de faixa); 7004: nº 31 (faixa 30–32 aceita, 102); 7005: nº 41 (faixa 40–42 pendente, a 3ª reserva do teste anterior)
-    for (const [invoiceId, number] of [[7003, 50], [7004, 31], [7005, 41]]) {
+    // 7003: vida 1 rejeitada com o nº 50 (fora de faixa); 7004: nº 31 (faixa 30–32 aceita, 102); 7005: nº 41 (faixa 40–42 pendente, a 3ª reserva do teste anterior);
+    // 7006: nº 61 (faixa 60–62 RECUSADA pelo fisco, 256 — a view não a publica: o número segue nosso)
+    const refused = await reserveRange(pool, INST, 7, { voidId: voidId({ serie: 1, from: 60, to: 62 }), environment: 'H', authorizer: 'PR', reason: 'Inutilizacao de numeracao de teste em homologacao' })
+    expect(await fillVoidAnswer(pool, INST, refused, { code: '256', message: 'Rejeicao: numero ja inutilizado', protocol: null, dh: null })).toBe(true)
+    for (const [invoiceId, number] of [[7003, 50], [7004, 31], [7005, 41], [7006, 61]]) {
       await tx(invoiceId, itx => insertAttempt(itx, { ...base, ...made(() => keyOf(number, drawCnf(number))) }, null))
       await voice(invoiceId, 1, 'R', '778')
     }
@@ -152,8 +155,10 @@ d('a tentativa da NF-e no banco descartável', () => {
     expect(inheritedNumberPolicy(prev, next)).toEqual({ action: 'reuse', number: 50, serie: 1 })
     expect(inheritedNumberPolicy(await previousLifeAttempt(pool, REF(7004), 2), next)).toEqual({ action: 'generate' })       // NUM-020 — faixa aceita
     expect(inheritedNumberPolicy(await previousLifeAttempt(pool, REF(7005), 2), next)).toEqual({ action: 'generate' })       // NUM-021 — faixa pendente
+    expect(inheritedNumberPolicy(await previousLifeAttempt(pool, REF(7006), 2), next)).toEqual({ action: 'reuse', number: 61, serie: 1 })  // faixa recusada não retira
     // a vida atual nunca entra: na vida 1 não há vida anterior; a tentativa da vida 2 só aparece para a vida 3
     expect(await previousLifeAttempt(pool, REF(7003), 1)).toBeNull()
+    expect(await previousLifeAttempt(pool, invoiceRef(INST + 1, 7003, WEB_TERMINAL), 2)).toBeNull()                // outra instituição, mesma nota: nada
     await tx(7003, itx => insertAttempt(itx, { ...base, lifeEvent: 2, ...made(() => keyOf(50, drawCnf(50))) }, null))
     expect((await previousLifeAttempt(pool, REF(7003), 2))?.attempt).toBe(1)
     expect((await previousLifeAttempt(pool, REF(7003), 3))?.attempt).toBe(2)

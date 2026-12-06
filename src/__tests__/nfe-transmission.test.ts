@@ -534,6 +534,7 @@ describe('a herança do número pela vida nova (NFE.E6.P7 — D-NE306, NFE-API#1
     const second = await transmitInvoice(lifeTwo(t, { serie: 2 }), ACTOR, REF)
     expect([second.number, second.serie]).toEqual([15, 2])
     expect(nextInvoiceNumber).toHaveBeenCalledTimes(2)
+    expect(t.db.withdrawnReads).toBe(0)                                                           // herança impossível: a faixa nem é lida
     expect(nextInvoiceNumber.mock.calls[1][1]).toEqual({ institutionId: 98, model: '55', serie: 2 })
   })
 
@@ -544,6 +545,42 @@ describe('a herança do número pela vida nova (NFE.E6.P7 — D-NE306, NFE-API#1
     const second = await transmitInvoice(lifeTwo(t), ACTOR, REF)
     expect(second.number).toBe(15)
     expect(nextInvoiceNumber).toHaveBeenCalledTimes(2)
+    expect(t.db.withdrawnReads).toBe(0)                                                           // o número é do fisco: a faixa nem é lida (gate adversarial L1)
+  })
+
+  it('a falha na leitura da faixa só pesa quando a herança é possível: vida anterior com protocolo gera mesmo com a view fora (gate adversarial L1)', async () => {
+    const { t } = await lifeOne('301', true)
+    const q = t.db.query.bind(t.db)
+    t.db.query = async (sql: string, params: unknown[] = []) => { if (/vw_invoice_number_void/.test(sql)) throw new Error('view fora'); return q(sql, params) }
+    t.say(c => ok(ret(prot(c, '100'))))
+    expect((await transmitInvoice(lifeTwo(t), ACTOR, REF)).number).toBe(15)
+  })
+
+  it.each([
+    ['NUM-015', 'autorizada e cancelada no fisco (C)', 'C', '135'],
+    ['NUM-025', 'autorizada em H e cancelada só no ERP web (fica o A)', null, null],
+    ['NUM-026', 'autorizada com o cancelamento recusado (N)', 'N', '218'],
+  ])('%s — vida 1 %s: o número é do fisco, a vida 2 gera e a faixa nem é lida', async (_id, _d, kind, cStat) => {
+    const { t } = await lifeOne('100', true)
+    expect(t.db.attempts[0].protocol).not.toBeNull()
+    if (kind) t.db.events.push({ attempt: 1, event: 2, kind, authority_code: cStat, message: 'evento', dh: null, source: 'P' })
+    t.say(c => ok(ret(prot(c, '100'))))
+    const second = await transmitInvoice(lifeTwo(t), ACTOR, REF)
+    expect([second.attempt, second.number]).toEqual([2, 15])
+    expect(nextInvoiceNumber).toHaveBeenCalledTimes(2)
+    expect(t.db.withdrawnReads).toBe(0)
+  })
+
+  it('NUM-023 — vida 1 rejeitada em novembro, vida 2 faturada em dezembro: o mesmo número com o AAMM novo na chave', async () => {
+    const { t, first } = await lifeOne('778', false)
+    expect(first.accessKey.slice(2, 6)).toBe('2611')
+    t.say(c => ok(ret(prot(c, '100'))))
+    const deps = { ...lifeTwo(t, { dtEmission: '2026-12-02', createdAt: '2026-12-02 13:00:00', lifeDate: '2026-12-02' }), now: () => new Date('2026-12-02T10:05:00-03:00') }
+    const second = await transmitInvoice(deps, ACTOR, REF)
+    expect(second.number).toBe(7)
+    expect(second.accessKey.slice(2, 6)).toBe('2612')                                              // AAMM do dhEmi novo (posições 3–6)
+    expect(second.accessKey.slice(25, 34)).toBe(first.accessKey.slice(25, 34))
+    expect(nextInvoiceNumber).toHaveBeenCalledTimes(1)
   })
 
   it('NUM-024 — vida 1 em voo (sem voz): a vida 2 gera, sem lançar', async () => {

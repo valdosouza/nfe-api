@@ -18,6 +18,10 @@ export class MemDb {
   clock = new Date('2026-11-24T13:20:00Z')
   /** A vida que a reserva trava (`vw_invoice_life`); o teste pode separar a vida do último evento. */
   life = { lifeEvent: 1, lastEvent: 1, lastKind: 'E' }
+  /** As faixas retiradas da numeração (a view `vw_invoice_number_void` do banco fiscal), com as colunas da peça do núcleo `readWithdrawnRanges` (NFE.E6.P7). */
+  withdrawn: { institutionId: number; id: number; model: string; serie: number; numberFrom: number; numberTo: number; environment: 'H' | 'P'; createdAt: string | null }[] = []
+  /** Quantas vezes a reserva leu as faixas retiradas. */
+  withdrawnReads = 0
   /** Ganchos para o teste mexer no banco "no meio" (a voz que entra durante a pergunta ao fisco). */
   async query(sql: string, params: unknown[] = []): Promise<[any, any]> {
     await new Promise(r => setImmediate(r))
@@ -25,6 +29,10 @@ export class MemDb {
     const now = fmt(this.clock)
     if (/FROM `setes_x`\.tb_invoice WHERE/.test(s)) return [[{ deleted: this.deleted ? 'S' : 'N' }], []]
     if (/FROM `setes_x`\.vw_invoice_life/.test(s)) return [[{ ...this.life }], []]
+    if (/\.vw_invoice_number_void v WHERE/.test(s)) {
+      this.withdrawnReads++
+      return [this.withdrawn.filter(w => w.institutionId === params[0] && w.model === params[1] && w.serie === params[2] && w.environment === params[3]), []]
+    }
     if (/^SELECT COALESCE\(MAX\(attempt\)/.test(s)) return [[{ next: this.attempts.length + 1 }], []]
     if (/^SELECT COALESCE\(MAX\(event\)/.test(s)) return [[{ next: this.events.filter(e => e.attempt === params[3]).length + 1 }], []]
     if (/^INSERT INTO tb_invoice_merchandise_transmission_event/.test(s)) {
@@ -71,10 +79,13 @@ export class MemDb {
         const e = evs[evs.length - 1]
         return { ...a, lastEvent: e?.event ?? null, lastKind: e?.kind ?? null, lastCode: e?.authority_code ?? null, lastEventAt: e?.createdAt ?? null }
       }
-      if (/ORDER BY t\.attempt ASC/.test(s)) return [this.attempts.map(view), []]
+      // a vida (NFE.E6.P7): `life_event = ?` lê a vida atual (latestAttempt, attemptsOfLife); `life_event < ?`, qualquer vida anterior (previousLifeAttempt)
+      const ofLife = /t\.life_event = \?/.test(s) ? this.attempts.filter(a => a.lifeEvent === params[3])
+        : /t\.life_event < \?/.test(s) ? this.attempts.filter(a => a.lifeEvent < (params[3] as number)) : this.attempts
+      if (/ORDER BY t\.attempt ASC/.test(s)) return [ofLife.map(view), []]
       if (/t\.attempt = \?/.test(s)) { const a = this.attempts.find(x => x.attempt === params[3]); return [a ? [view(a)] : [], []] }
       if (/t\.access_key = \?/.test(s)) { const a = this.attempts.find(x => x.accessKey === params[3]); return [a ? [view(a)] : [], []] }
-      const last = [...this.attempts].reverse()[0]
+      const last = [...ofLife].reverse()[0]
       return [last ? [view(last)] : [], []]
     }
     return [{ affectedRows: 1 }, []]

@@ -8,7 +8,8 @@ import fs from 'fs'
 import path from 'path'
 import { invoiceRef, withInvoiceTx } from 'fiscal-api'
 import {
-  attemptsOfLife, barrierOf, drawCnf, fillAuthorityData, fillReceipt, findKeyHolder, generateNumber, getAttempt, insertAttempt, latestAttempt, numberPolicy, touchQueriedAt,
+  attemptsOfLife, barrierOf, drawCnf, fillAuthorityData, fillReceipt, findKeyHolder, generateNumber, getAttempt, inheritedNumberPolicy, insertAttempt, latestAttempt, numberPolicy,
+  previousLifeAttempt, touchQueriedAt,
   type AttemptRow,
 } from '../nfe/attempt'
 
@@ -107,6 +108,68 @@ describe('a barreira de nova tentativa e a política do número (D-NE7, D-NE257,
       expect(barrierOf(b)?.statusCode).toBe(409)
       expect(thrown(() => numberPolicy(b)).status).toBe(409)
     }
+  })
+})
+
+describe('a herança do número pela vida nova (NFE.E6.P7 — D-NE306, NFE-API#10; vetor nfe-numeracao.json v2, NUM-012 a NUM-026)', () => {
+  // a vida anterior rejeitada: nº 7, série 1, H (a vida nova é a 4; LOCKED está na 3)
+  const prev = (over: Partial<Record<string, unknown>> = {}) => att({ accessKey: KEY('48213057', 7, 1), lifeEvent: 1, lastKind: 'R', lastEvent: 2, lastCode: '778', ...over })
+  const next = (over: Partial<{ serie: number; environment: 'H' | 'P'; withdrawn: number[] }> = {}) => {
+    const w = over.withdrawn ?? []
+    return { serie: over.serie ?? 1, environment: over.environment ?? ('H' as const), isWithdrawn: (n: number) => w.includes(n) }
+  }
+  const REUSE = { action: 'reuse', number: 7, serie: 1 }
+  const GENERATE = { action: 'generate' }
+
+  it('previousLifeAttempt lê a tentativa de maior nº da nota em vida MENOR que a atual (qualquer vida anterior — NFE-API#10), com a última voz', async () => {
+    const { calls, pool } = fakePool(() => [[row({ attempt: 1, lifeEvent: 1, lastEvent: 2, lastKind: 'R', lastCode: '778', accessKey: KEY('48213057', 7, 1) })], []])
+    const a = await previousLifeAttempt(pool, REF, 4)
+    expect(a).toMatchObject({ attempt: 1, lifeEvent: 1, number: 7, serie: 1, lastKind: 'R' })
+    expect(calls[0].params).toEqual([98, 5001, 0, 4])
+    expect(calls[0].sql).toMatch(/t\.life_event < \?/)
+    expect(calls[0].sql).toMatch(/t\.deleted = 'N'/)
+    expect(calls[0].sql).toMatch(/ORDER BY t\.attempt DESC LIMIT 1/)
+    expect(calls[0].sql).toMatch(/e\.event = \(SELECT MAX\(x\.event\)/)
+    expect(await previousLifeAttempt(fakePool(() => [[], []]).pool, REF, 4)).toBeNull()
+  })
+
+  it.each([
+    ['NUM-012', 'R sem protocolo', {}],
+    ['NUM-013', 'F sem protocolo', { lastKind: 'F', lastCode: null }],
+    ['NUM-014', 'sem voz com o 217 provado', { lastKind: null, lastEvent: null, lastCode: null, nfeNotRegisteredAt: '2026-12-06 10:00:00' }],
+  ])('%s — vida anterior %s, mesma série e ambiente: reaproveita o número e a série', (_id, _d, over) => {
+    expect(inheritedNumberPolicy(prev(over), next())).toEqual(REUSE)
+  })
+
+  it.each([
+    ['NUM-015', 'cancelada no fisco depois de autorizada', { lastKind: 'C', protocol: '141260000000001' }],
+    ['NUM-016', 'denegada', { lastKind: 'D', protocol: '141260000000002' }],
+    ['NUM-025', 'autorizada em H e cancelada só no ERP web', { lastKind: 'A', protocol: '141260000000003' }],
+    ['NUM-026', 'autorizada com o cancelamento recusado (N)', { lastKind: 'N', protocol: '141260000000004' }],
+    ['NUM-024', 'em voo (sem voz)', { lastKind: null, lastEvent: null, lastCode: null }],
+    ['NUM-024', 'em processamento (P)', { lastKind: 'P', lastCode: '103' }],
+    ['NUM-024', 'com recibo e o fato (o 217 não prova com recibo)', { lastKind: null, lastEvent: null, lastCode: null, receipt: '411000000000001', nfeNotRegisteredAt: '2026-12-06 10:00:00' }],
+    ['—', 'R, mas com protocolo gravado (registrada)', { protocol: '141260000000005' }],
+  ])('%s — vida anterior %s: gera número novo, sem lançar', (_id, _d, over) => {
+    expect(inheritedNumberPolicy(prev(over), next())).toEqual(GENERATE)
+  })
+
+  it('NUM-017 — nenhuma tentativa em vida anterior: gera', () => {
+    expect(inheritedNumberPolicy(null, next())).toEqual(GENERATE)
+  })
+
+  it('NUM-018 e NUM-019 — série ou ambiente da vida nova diferentes: gera (nunca o 422 da regra dentro da vida)', () => {
+    expect(inheritedNumberPolicy(prev(), next({ serie: 2 }))).toEqual(GENERATE)
+    expect(inheritedNumberPolicy(prev(), next({ environment: 'P' }))).toEqual(GENERATE)
+  })
+
+  it('NUM-020 e NUM-021 — o número caiu numa faixa retirada (inutilização aceita ou pendente): gera; outra faixa não atrapalha', () => {
+    expect(inheritedNumberPolicy(prev(), next({ withdrawn: [7] }))).toEqual(GENERATE)
+    expect(inheritedNumberPolicy(prev(), next({ withdrawn: [6, 8] }))).toEqual(REUSE)
+  })
+
+  it('NUM-022 — vida 1 rejeitada e vida 2 sem tentativa: a vida 3 herda (a leitura olha qualquer vida anterior; a política não olha o nº da vida)', () => {
+    expect(inheritedNumberPolicy(prev({ lifeEvent: 1 }), next())).toEqual(REUSE)
   })
 })
 

@@ -82,6 +82,17 @@ export async function latestAttempt(q: Q, ref: InvoiceRef, lifeEvent: number): P
   return Array.isArray(rows) && rows[0] ? mapAttempt(rows[0]) : null
 }
 
+/**
+ * A última tentativa da nota em QUALQUER vida anterior à atual (NFE.E6.P7 — D-NE306, `NFE-API#10`): a de maior nº com `life_event` menor que o da vida
+ * nova, ou null. Só a herança do número na primeira tentativa de uma vida nova a lê; dentro da vida vale `latestAttempt`.
+ */
+export async function previousLifeAttempt(q: Q, ref: InvoiceRef, lifeEvent: number): Promise<AttemptRow | null> {
+  const [rows] = await q.query(
+    `${SELECT_ATTEMPT} WHERE t.tb_institution_id = ? AND t.tb_invoice_id = ? AND t.terminal = ? AND t.life_event < ? AND t.deleted = 'N' ORDER BY t.attempt DESC LIMIT 1`,
+    [ref.institutionId, ref.invoiceId, ref.terminal, lifeEvent])
+  return Array.isArray(rows) && rows[0] ? mapAttempt(rows[0]) : null
+}
+
 /** Uma tentativa pelo nº. */
 export async function getAttempt(q: Q, ref: InvoiceRef, attempt: number): Promise<AttemptRow | null> {
   const [rows] = await q.query(
@@ -149,6 +160,24 @@ export function numberPolicy(latest: AttemptRow | null): NumberPolicy {
   if ((latest.lastKind === 'R' || latest.lastKind === 'F') && !registered(latest)) return { action: 'reuse', number: latest.number, serie: latest.serie }
   if (provenNotRegistered(latest)) return { action: 'reuse', number: latest.number, serie: latest.serie }
   throw new HttpError(409, `A tentativa ${latest.attempt} não está fechada por rejeição ou falha — o número não pode ser reaproveitado`, undefined, ErrorCodes.FISCAL_TRANSMISSION_IN_PROGRESS)
+}
+
+/**
+ * A herança do número pela vida nova (NFE.E6.P7 — D-NE306, `NFE-API#10`, RF-NFE-110; vetor `nfe-numeracao.json` NUM-012 a NUM-026), na PRIMEIRA tentativa
+ * de uma vida nova: a última tentativa da nota em qualquer vida anterior, sem protocolo e fechada por R ou F ou com o 217 provado, na mesma série e no mesmo
+ * ambiente da vida nova e fora de faixa de inutilização pendente ou aceita, dá o número e a série; o resto gera número novo. Nunca lança: a vida anterior em
+ * voo, autorizada, denegada ou cancelada só não dá o número (o número dela é do fisco ou pode ser).
+ */
+export function inheritedNumberPolicy(
+  previous: AttemptRow | null,
+  next: { readonly serie: number; readonly environment: 'H' | 'P'; readonly isWithdrawn: (n: number) => boolean },
+): NumberPolicy {
+  if (!previous || registered(previous)) return { action: 'generate' }
+  const closed = previous.lastKind === 'R' || previous.lastKind === 'F' || provenNotRegistered(previous)
+  if (!closed) return { action: 'generate' }
+  if (previous.serie !== next.serie || previous.environment !== next.environment) return { action: 'generate' }
+  if (next.isWithdrawn(previous.number)) return { action: 'generate' }
+  return { action: 'reuse', number: previous.number, serie: previous.serie }
 }
 
 /**

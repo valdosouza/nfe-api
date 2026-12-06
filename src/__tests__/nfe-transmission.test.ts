@@ -53,14 +53,16 @@ function setup(over: Partial<NfeDeps> = {}, facts: Partial<ComposedFacts> = {}) 
   const base0 = conn.query
   const tag = (sql: string): string => {
     const one = sql.replace(/\s+/g, ' ').trim()
+    if (/t\.life_event < \?/.test(one)) return 'previousLifeAttempt'
     if (/ORDER BY t\.attempt DESC LIMIT 1/.test(one)) return 'latestAttempt'
+    if (/vw_invoice_number_void/.test(one)) return 'withdrawnRanges'
     if (/^INSERT INTO tb_invoice_merchandise_transmission /.test(one)) return 'insertAttempt'
     return `q:${one.slice(0, 48)}`
   }
   conn.query = async (sql: string, params: unknown[] = []) => { order.push(tag(sql)); return base0(sql, params) }
   const deps: NfeDeps = {
     pool: { query: conn.query, getConnection: async () => conn } as never,
-    storage: storage as never, catalog: VOICE_READINGS as never, now: () => NOW,
+    storage: storage as never, catalog: VOICE_READINGS as never, now: () => NOW, fiscalDb: 'fiscal_api',
     openIssuer: async () => { order.push('openIssuer'); return ({ issuer: { environment: 'H' }, cert: a1.cert, key: a1.key, info: { cnpj: '07742094000113' } }) as never },
     readFacts: async () => { order.push('readFacts'); return composed }, zoneOf: async () => 'America/Sao_Paulo', establishmentCnpj: async () => '07742094000113',
     credentialsFor: async () => ({ codeId: '01', codeValue: SECRET_CSRT }), ca: () => undefined,
@@ -475,6 +477,94 @@ describe('a corrida e as guardas (gate adversarial HIGH-2, M6)', () => {
     t.say(() => ({ status: 200, headers: {}, text: 'x' }))                                        // resposta ilegível: ambíguo — nada se grava
     expect((await run(t)).outcome.kind).toBe('none')
     expect(t.db.events).toEqual([])
+  })
+})
+
+describe('a herança do número pela vida nova (NFE.E6.P7 — D-NE306, NFE-API#10; vetor nfe-numeracao.json NUM-012 a NUM-026)', () => {
+  // a vida 1 sai com o nº 7 (o núcleo só devolve 15 depois): herdar = 7 e o núcleo chamado UMA vez; gerar = 15 e o núcleo chamado DUAS vezes
+  const lifeOne = async (cStat: string, withProt: boolean, facts: Partial<ComposedFacts> = {}) => {
+    const t = setup({}, facts)
+    nextInvoiceNumber.mockResolvedValueOnce({ number: 7, environment: 'H' })
+    t.say(c => ok(ret(prot(c, cStat, withProt))))
+    const first = await run(t)
+    expect(first.number).toBe(7)
+    return { t, first }
+  }
+  // o refaturamento: a nota cancelada e faturada de novo — a vida 2 travada na reserva e nos fatos
+  const lifeTwo = (t: ReturnType<typeof setup>, facts: Partial<ComposedFacts> = {}) => {
+    t.db.life = { lifeEvent: 2, lastEvent: 3, lastKind: 'E' }
+    const base = t.deps.readFacts
+    return { ...t.deps, readFacts: async (...a: Parameters<NfeDeps['readFacts']>) => ({ ...(await base(...a)), lifeEvent: 2, ...facts }) }
+  }
+
+  it('NUM-012 — vida 1 rejeitada (778, sem protocolo): a 1ª tentativa da vida 2 sai com o MESMO número e a mesma série, chave nova, sem gerar número', async () => {
+    const { t, first } = await lifeOne('778', false)
+    t.say(c => ok(ret(prot(c, '100'))))
+    const second = await transmitInvoice(lifeTwo(t), ACTOR, REF)
+    expect([second.attempt, second.number, second.serie, second.outcome.kind]).toEqual([2, 7, 1, 'A'])
+    expect(second.accessKey).not.toBe(first.accessKey)
+    expect(second.accessKey.slice(25, 34)).toBe(first.accessKey.slice(25, 34))                    // número (posições 26–34 da chave) igual
+    expect(nextInvoiceNumber).toHaveBeenCalledTimes(1)
+    expect(t.db.attempts[1]).toMatchObject({ attempt: 2, lifeEvent: 2 })
+    expect(t.db.withdrawnReads).toBe(1)                                                           // a faixa retirada foi lida antes de herdar
+    const at = (needle: string) => t.order.lastIndexOf(needle)
+    expect(at('openIssuer')).toBeLessThan(at('previousLifeAttempt'))                              // depois da trava da habilitação (S2 da ficha)
+    expect(at('previousLifeAttempt')).toBeLessThan(at('withdrawnRanges'))
+    expect(at('withdrawnRanges')).toBeLessThan(at('insertAttempt'))
+  })
+
+  it('NUM-020/021 — o nº 7 caiu numa faixa retirada do mesmo eixo: a vida 2 gera número novo (o fisco devolveria 206); faixa de outro ambiente não conta', async () => {
+    const { t } = await lifeOne('778', false)
+    const range = { institutionId: 98, id: 1, model: '55', serie: 1, numberFrom: 6, numberTo: 8, createdAt: null }
+    t.db.withdrawn.push({ ...range, environment: 'H' })
+    t.say(c => ok(ret(prot(c, '100'))))
+    const second = await transmitInvoice(lifeTwo(t), ACTOR, REF)
+    expect(second.number).toBe(15)
+    expect(nextInvoiceNumber).toHaveBeenCalledTimes(2)
+
+    const other = await lifeOne('778', false)
+    other.t.db.withdrawn.push({ ...range, environment: 'P' })
+    other.t.say(c => ok(ret(prot(c, '100'))))
+    expect((await transmitInvoice(lifeTwo(other.t), ACTOR, REF)).number).toBe(7)
+  })
+
+  it('NUM-018 — a vida 2 está em outra série: gera número novo, sem o 422 da regra dentro da vida', async () => {
+    const { t } = await lifeOne('778', false)
+    t.say(c => ok(ret(prot(c, '100'))))
+    const second = await transmitInvoice(lifeTwo(t, { serie: 2 }), ACTOR, REF)
+    expect([second.number, second.serie]).toEqual([15, 2])
+    expect(nextInvoiceNumber).toHaveBeenCalledTimes(2)
+    expect(nextInvoiceNumber.mock.calls[1][1]).toEqual({ institutionId: 98, model: '55', serie: 2 })
+  })
+
+  it('NUM-016 — vida 1 denegada (301, com protocolo): o número é do fisco, a vida 2 gera', async () => {
+    const { t } = await lifeOne('301', true)
+    expect(t.db.attempts[0].protocol).not.toBeNull()
+    t.say(c => ok(ret(prot(c, '100'))))
+    const second = await transmitInvoice(lifeTwo(t), ACTOR, REF)
+    expect(second.number).toBe(15)
+    expect(nextInvoiceNumber).toHaveBeenCalledTimes(2)
+  })
+
+  it('NUM-024 — vida 1 em voo (sem voz): a vida 2 gera, sem lançar', async () => {
+    const t = setup()
+    nextInvoiceNumber.mockResolvedValueOnce({ number: 7, environment: 'H' })
+    t.say(() => { throw Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }) })
+    expect((await run(t)).outcome.kind).toBe('none')
+    t.say(c => ok(ret(prot(c, '100'))))
+    const second = await transmitInvoice(lifeTwo(t), ACTOR, REF)
+    expect(second.number).toBe(15)
+  })
+
+  it('NUM-017 — sem vida anterior a 1ª transmissão não lê faixa retirada; dentro da vida o reuso segue o da D-NE282 (sem ler faixa)', async () => {
+    const t = setup()
+    t.say(c => ok(ret(prot(c, '703', false))))
+    await run(t)
+    expect(t.order).toContain('previousLifeAttempt')
+    expect(t.db.withdrawnReads).toBe(0)
+    await run(t)
+    expect(t.db.withdrawnReads).toBe(0)
+    expect(t.order.filter(x => x === 'previousLifeAttempt')).toHaveLength(1)                     // na 2ª tentativa da vida há última tentativa: a herança nem é lida
   })
 })
 

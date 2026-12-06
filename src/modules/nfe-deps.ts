@@ -19,7 +19,7 @@ export const actorOf = (inst: InstitutionPayload): NfeActor => ({ institutionId:
 /** As dependências (montadas por chamada: nada de estado de controle — o único estado é o `Breaker` do contexto, um por processo). */
 export function nfeDepsOf(ctx: AppContext, now: () => Date = () => new Date()): NfeDeps & ReconcileDeps {
   return {
-    pool: ctx.pool, storage: ctx.storage, now, breaker: ctx.breaker,
+    pool: ctx.pool, storage: ctx.storage, fiscalDb: ctx.fiscalDb, now, breaker: ctx.breaker,
     openIssuer: (conn, actor) => openIssuer({ pool: ctx.pool, keyring: ctx.keyring }, actor.institutionId, '55', { conn, forUpdate: true, schemaName: actor.schemaName }),
     readFacts: (q, actor, ref, environment) => readComposedFacts(q, { storage: ctx.storage, techResponsible: ctx.technicalResponsible }, actor, ref, environment),
     zoneOf: (q, actor) => erp.institutionZone(q, actor.schemaName, actor.institutionId),

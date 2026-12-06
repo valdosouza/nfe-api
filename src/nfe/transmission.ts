@@ -1,5 +1,5 @@
 import {
-  ErrorCodes, HttpError, logger, recordVoiceOnce, signXml, toUtcDb, MERCHANDISE_VOICE_READING, VOICE_READINGS, withInvoiceTx,
+  ErrorCodes, HttpError, logger, readWithdrawnRanges, recordVoiceOnce, signXml, toUtcDb, MERCHANDISE_VOICE_READING, VOICE_READINGS, withInvoiceTx,
   type InvoiceRef, type InvoiceTx, type openIssuer, type Queryable, type FiscalStorage, type HttpsCall, type HttpsResult,
 } from 'fiscal-api'
 import { endpointOf, resolveAuthorizer, soapBindingOf, type Environment, type Uf } from '../authority/authorizers'
@@ -8,7 +8,10 @@ import { enviNFe } from '../authority/messages'
 import { readSend } from '../authority/responses'
 import { callSoap, type SoapOutcome } from '../authority/soap'
 import { validateMessage } from '../authority/xsd'
-import { barrierOf, provenNotRegistered, drawCnf, fillAuthorityData, fillReceipt, generateNumber, getAttempt, insertAttempt, latestAttempt, numberPolicy, voicesOfLife } from './attempt'
+import {
+  barrierOf, provenNotRegistered, drawCnf, fillAuthorityData, fillReceipt, generateNumber, getAttempt, inheritedNumberPolicy, insertAttempt, latestAttempt, numberPolicy,
+  previousLifeAttempt, voicesOfLife,
+} from './attempt'
 import { dhEmiOf } from './dh-emi'
 import { documentInvalid, NfeErrors } from './errors'
 import { isFileConflict, merchandiseFileKey } from './fiscal-file'
@@ -59,6 +62,8 @@ export interface ComposedFacts {
 export interface NfeDeps {
   readonly pool: Parameters<typeof withInvoiceTx>[0]
   readonly storage: FiscalStorage
+  /** O banco fiscal (`ctx.fiscalDb`): a herança do número pela vida nova lê nele as faixas retiradas (`readWithdrawnRanges`, view `vw_invoice_number_void` — NFE.E6.P7). */
+  readonly fiscalDb: string
   /** O catálogo de leituras de família do núcleo (`VOICE_READINGS`) — T3. */
   readonly catalog?: Readonly<Record<string, { readonly transmissionView: string }>>
   readonly now: () => Date
@@ -154,9 +159,23 @@ export async function transmitInvoice(deps: NfeDeps, actor: NfeActor, ref: Invoi
     }
     const now = deps.now()
 
-    // o número: novo (peça do núcleo) ou o da tentativa fechada por R/F (D-NE282)
+    // a herança (NFE.E6.P7 — D-NE306, `NFE-API#10`): na 1ª tentativa da vida, a última tentativa de qualquer vida anterior pode dar o número — sem protocolo, fechada por
+    // R/F ou com o 217 provado, na mesma série e no mesmo ambiente e fora de faixa retirada (lida aqui, depois da trava da habilitação). Fora disso gera; nunca lança.
+    let inherited: number | null = null
+    if (!latest) {
+      const previous = await previousLifeAttempt(conn, ref, life)
+      if (previous) {
+        const ranges = await readWithdrawnRanges(conn as never, deps.fiscalDb, { institutionId: actor.institutionId, model: '55', serie: facts.serie, environment })
+        const heir = inheritedNumberPolicy(previous, { serie: facts.serie, environment, isWithdrawn: n => ranges.some(r => r.numberFrom <= n && n <= r.numberTo) })
+        if (heir.action === 'reuse') inherited = heir.number
+      }
+    }
+
+    // o número: novo (peça do núcleo), o da tentativa fechada por R/F (D-NE282) ou o herdado da vida anterior (D-NE306)
     let number: number
-    if (policy.action === 'reuse') {
+    if (inherited !== null) {
+      number = inherited                                                         // série e ambiente já conferidos na herança
+    } else if (policy.action === 'reuse') {
       if (latest && latest.environment !== environment) throw documentInvalid('O ambiente da habilitação mudou desde a tentativa anterior — o número não pode ser reaproveitado', [{ field: 'environment', message: 'Ambiente diferente da tentativa anterior' }])
       if (policy.serie !== facts.serie) throw documentInvalid('A série da nota mudou desde a tentativa anterior — o número não pode ser reaproveitado', [{ field: 'ide.serie', message: 'Série diferente da tentativa anterior' }])
       number = policy.number

@@ -114,14 +114,16 @@ describe('NFE.E5.P6.T1 — D-NE290: o que o 1º release do Simples não cobre é
     expect(() => buildNfeXml(hundred.input, hundred.key)).not.toThrow()                           // 100 % ainda é percentual válido
   })
 
-  it('CRT 2, 3 e 4 seguem recusados em 2027 (o builder só escreve o CRT 1)', () => {
-    for (const crt of ['2', '3', '4']) {
-      const s = sale2027()
-      s.input.emit.CRT = crt
-      // NFE.E7.P4: com o regime normal (2, 3) o CSOSN 101 dos itens também é do outro lado da tabela — a lista vem inteira.
-      const otherSide = crt === '4' ? [] : [10, 30].map(id => `det[${id}].icms.code: Código 101 não é do regime do emitente (CRT ${crt} usa CST) — codigo-icms-fora-do-regime`)
-      expect(refusedOn(s.input, s.key).fields).toEqual([`emit.CRT: Regime ${crt} — ${OUT}`, ...otherSide])
-    }
+  it('CRT 2 e 4 seguem recusados em 2027 como antes; o CRT 3 (NFE.E7.P3) sai do caminho do Simples: recusa do grupo regular e do dado do Simples', () => {
+    // NFE.E7.P4: com o regime normal (2, 3) o CSOSN 101 dos itens também é do outro lado da tabela — a lista vem inteira.
+    const otherSide = (crt: string) => [10, 30].map(id => `det[${id}].icms.code: Código 101 não é do regime do emitente (CRT ${crt} usa CST) — codigo-icms-fora-do-regime`)
+    const run = (crt: string) => { const s = sale2027(); s.input.emit.CRT = crt; return refusedOn(s.input, s.key).fields }
+    expect(run('2')).toEqual([`emit.CRT: Regime 2 — ${OUT}`, ...otherSide('2')])
+    expect(run('4')).toEqual([`emit.CRT: Regime 4 — ${OUT}`])
+    expect(run('3').sort()).toEqual([
+      `emit.CRT: Regime 3 sem o grupo de IBS/CBS do regime regular (rej. 1115) — ${OUT}`, ...otherSide('3'),
+      ...[10, 30].map(id => `det[${id}].simples: IBS/CBS do Simples em nota de emitente do regime normal`),
+    ].sort())
   })
 
   it('em 2026 o dado do Simples é recusado (RF-NFE-69) e `null` é aceito (sem grupo); a recusa do item de 2027 convive com outro campo ruim', () => {

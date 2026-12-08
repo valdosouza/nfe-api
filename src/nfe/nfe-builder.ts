@@ -27,7 +27,11 @@ import { icmsTotOf, type ItemTotalsCents } from './totals'
  * nos 49 a 99), com o que o faturamento registrou; o cálculo por quantidade é recusado.
  *
  * ICMS (NFE.E7.P4): TODOS os grupos de CST e de CSOSN saem pela tabela de `icms-groups.ts`, com o que o faturamento registrou; o lado é o
- * do CRT do emitente. O CRT 2, 3 e 4 seguem recusados aqui (o NFE.E7.P3 abre o 3; o NFE.E7.P2, o 2 e o 4).
+ * do CRT do emitente.
+ *
+ * CRT (NFE.E7.P3): o 1 e o 3 são escritos; o 2 e o 4 seguem recusados (são do NFE.E7.P2). A nota de CRT 3 que o fisco rejeitaria sem o
+ * grupo `IBSCBS` do regime regular (rej. 1115) e a operação que pede o `ICMSUFDest` (rej. 694) são recusadas antes do fisco (`NFE-API#11`,
+ * `NFE-API#5`): o NFE.E7.P5 e o NFE.E7.P6 trocam a recusa pela escrita.
  *
  * A recusa é `HttpError` 422 `FISCAL_DOCUMENT_INVALID` com a lista INTEIRA em `fields[]` (D-NE43); o vNF divergente é
  * `FISCAL_TOTALS_MOTOR_DEFECT` (`totals.ts`).
@@ -57,6 +61,21 @@ const isRealDate = (date: string): boolean => {
 }
 /** A partir desta data o Simples Nacional declara IBS/CBS em todo documento (RF-CAL-04 — Ato Conjunto 4/2026): o builder escreve o grupo do Simples (NFE.E5.P6); antes dela NÃO escreve (RF-NFE-69). */
 export const IBSCBS_SIMPLES_FROM = '2027-01-01'
+/**
+ * A partir desta data o fisco rejeita, em homologação, a NF-e de emitente de CRT 3 sem o grupo `IBSCBS` (rej. 1115 — regra UB12-10 da
+ * NT 2025.002 v1.53, RF-CAL-10; a obrigação legal é de 03/08/2026, RF-CAL-03). O grupo do regime regular é do NFE.E7.P5: até lá a nota que a
+ * regra alcança é RECUSADA antes do fisco (`NFE-API#11`). A data é a do `dhEmi`.
+ */
+export const IBSCBS_REGULAR_FROM = '2026-07-01'
+/** Exceção 1 da UB12-10: a devolução que só referencia nota emitida antes de 2027 fica fora da regra. É o `AAMM` da chave referenciada (posições 3 a 6). */
+export const IBSCBS_REGULAR_ORIGIN_FROM = '2701'
+/**
+ * `ICMSUFDest` (rej. 694 — regra NA01-20, RF-NFE-105): os CFOP e os CST de ICMS em que a regra não se aplica e que o builder reconhece. As
+ * exceções por CFOP de retorno e de remessa, combustível e entrega na UF do emitente NÃO são reconhecidas (S2 da ficha do NFE.E7.P3): recusa a
+ * mais, nunca a menos.
+ */
+export const ICMS_UF_DEST_EXEMPT_CFOP = ['6552', '6922', '6929']
+export const ICMS_UF_DEST_EXEMPT_CST = ['40', '41']
 /** `cAtivSN` aceito pelo 1º release: 01 a 04 (a 90 — não tributável — é recusada: D-NE290, RF-SN-16). */
 const SIMPLES_ACTIVITIES = ['01', '02', '03', '04']
 /** `indPres` que obriga o `indIntermed` (rej. 434); nos demais ele não vai (rej. 435). */
@@ -122,7 +141,8 @@ export interface NfeItemInput {
   origin?: { accessKey: string; numbered: NumberedItem } | null
   /**
    * Nota de 01/01/2027 em diante (CRT 1): o grupo do Simples do item — obrigatório na VENDA; na devolução, o grupo copiado do item da origem
-   * (D-NE288) ou `null` quando a origem não o tinha (D-NE289). Em nota anterior a 2027 o dado do Simples é recusado (RF-NFE-69).
+   * (D-NE288) ou `null` quando a origem não o tinha (D-NE289). Em nota anterior a 2027 o dado do Simples é recusado (RF-NFE-69); na nota de
+   * emitente do regime normal (CRT 3) também (NFE.E7.P3).
    */
   simples?: NfeItemSimples | null
 }
@@ -228,11 +248,17 @@ interface SimplesCents { base: number; ibs: number; cbs: number }
  * Valida o grupo do Simples do item e devolve o que escreve; recusas viram linhas da lista (nunca XML incompleto). Compra governamental (RF-SN-18: com a União, `pIBSSN` = 0
  * e `pCBSSN` = a soma) NÃO é detectável hoje — nenhum fato de ente governamental no ERP web (S7 da ficha do P6, `it.todo` em nfe-ibscbs-2027.test.ts).
  */
-function simplesOf(w: Writer, input: NfeInput, it: NfeItemInput, p: string, from2027: boolean): { activityXml: string; group: string; cents: SimplesCents } | null {
+function simplesOf(w: Writer, input: NfeInput, crt: string | null, it: NfeItemInput, p: string, from2027: boolean): { activityXml: string; group: string; cents: SimplesCents } | null {
   const s0 = it.simples                                                      // lido UMA vez: um accessor que muda de valor não driblava a recusa (gate adversarial)
   const isReturn = input.finNFe === '4'
   if (!from2027) {
     if (s0 !== undefined && s0 !== null) w.fail(`${p}.simples`, 'IBS/CBS do Simples não vai em nota anterior a 01/01/2027 (RF-NFE-69)')
+    return null
+  }
+  // NFE.E7.P3: o emitente do regime normal (CRT 3) não leva o grupo do Simples — dado do Simples na entrada é recusado, nunca escrito. O CRT 1,
+  // o 2 e o 4 seguem como antes (o 2 e o 4 são do NFE.E7.P2).
+  if (crt === '3') {
+    if (s0 !== undefined && s0 !== null) w.fail(`${p}.simples`, 'IBS/CBS do Simples em nota de emitente do regime normal')
     return null
   }
   if (s0 === null && isReturn) return null                                   // D-NE289: a origem de 2026 não tinha o grupo
@@ -272,9 +298,9 @@ function simplesOf(w: Writer, input: NfeInput, it: NfeItemInput, p: string, from
   return { activityXml, group, cents: { base: s.baseCents, ibs: s.withoutIbs ? 0 : s.ibsCents, cbs: s.cbsCents } }
 }
 
-function itemXml(w: Writer, input: NfeInput, it: NfeItemInput, from2027: boolean): { xml: string; totals: ItemTotalsCents; simples: SimplesCents | null } {
+function itemXml(w: Writer, input: NfeInput, crt: string | null, it: NfeItemInput, from2027: boolean): { xml: string; totals: ItemTotalsCents; simples: SimplesCents | null } {
   const p = `det[${it.numbered.itemId}]`
-  const simples = simplesOf(w, input, it, p, from2027)
+  const simples = simplesOf(w, input, crt, it, p, from2027)
   const cents = (field: string, value: number, optional: boolean, tag: string): string => w.try(`${p}.${field}`, () => {
     const text = optional ? dec1302Opc(value) : dec1302(value)
     return text === null ? '' : xmlElement(tag, text)
@@ -307,7 +333,7 @@ function itemXml(w: Writer, input: NfeInput, it: NfeItemInput, from2027: boolean
     + (simples ? simples.activityXml : ''))
 
   // ICMS — o grupo do código, pela tabela (NFE.E7.P4): o lado (CST ou CSOSN) é o do CRT do emitente.
-  const icms = icmsGroupXml(w, p, input.emit.CRT, it.icms)
+  const icms = icmsGroupXml(w, p, crt, it.icms)
 
   const ipi = ipiXml(w, `${p}.ipi`, input.finNFe === '4', it.ipi)
   // PIS e COFINS — o grupo do CST, pela tabela (NFE.E7.P3): o que o faturamento registrou; o grupo não depende do CRT.
@@ -395,6 +421,8 @@ export function buildNfeXml(input: NfeInput, accessKey: string): { xml: string; 
     cUF: accessKey.slice(0, 2), yymm: accessKey.slice(2, 6), cnpj: accessKey.slice(6, 20), serie: String(Number(accessKey.slice(22, 25))),
     nNF: String(Number(accessKey.slice(25, 34))), tpEmis: accessKey[34], cNF: accessKey.slice(35, 43), cDV: accessKey[43],
   }
+  // O CRT é lido UMA vez: ele decide o lado do ICMS, o grupo do Simples e as recusas do regime normal — conferir e escrever leem a mesma coisa.
+  const crt = input.emit.CRT
   if (key.tpEmis !== '1') w.fail('ide.tpEmis', `Emissão em contingência — ${OUT_OF_FIRST_RELEASE}`)
   if (input.environment !== '1' && input.environment !== '2') w.fail('ide.tpAmb', 'Valor fora do domínio do leiaute')
 
@@ -449,8 +477,18 @@ export function buildNfeXml(input: NfeInput, accessKey: string): { xml: string; 
     + w.opt('emit.xFant', 'xFant', input.emit.xFant, () => nfeText(input.emit.xFant, 1, 60))
     + addressXml(w, 'emit.ender', 'enderEmit', input.emit.ender, true)
     + w.req('emit.IE', 'IE', () => digits(input.emit.IE, 2, 14))
-    + w.oneOf('emit.CRT', input.emit.CRT, ['1', '2', '3', '4'], 'CRT'))
-  if (input.emit.CRT && input.emit.CRT !== '1') w.fail('emit.CRT', `Regime ${String(input.emit.CRT).slice(0, 1)} — ${OUT_OF_FIRST_RELEASE}`)
+    + w.oneOf('emit.CRT', crt, ['1', '2', '3', '4'], 'CRT'))
+  // NFE.E7.P3: o CRT 1 e o 3 são escritos; o 2 e o 4 seguem recusados (NFE.E7.P2).
+  if (crt && crt !== '1' && crt !== '3') w.fail('emit.CRT', `Regime ${String(crt).slice(0, 1)} — ${OUT_OF_FIRST_RELEASE}`)
+  // `NFE-API#11` (RF-CAL-10, rej. 1115): a nota de CRT 3 que o fisco rejeitaria sem o grupo `IBSCBS` do regime regular é recusada aqui, com UMA
+  // linha, até o NFE.E7.P5 escrever o grupo — a venda de 01/07/2026 em diante e a devolução em que algum item referencia nota de 2027 em diante
+  // (a devolução que só referencia nota anterior a 2027 fica fora da regra — Exceção 1 da UB12-10 — e sai sem o grupo).
+  if (crt === '3') {
+    const refersTo2027 = input.items.some(it => { const k = it.origin?.accessKey; return typeof k === 'string' && /^[0-9]{44}$/.test(k) && k.slice(2, 6) >= IBSCBS_REGULAR_ORIGIN_FROM })
+    if ((input.finNFe === '1' && emissionDate !== '' && emissionDate >= IBSCBS_REGULAR_FROM) || (input.finNFe === '4' && refersTo2027)) {
+      w.fail('emit.CRT', `Regime 3 sem o grupo de IBS/CBS do regime regular (rej. 1115) — ${OUT_OF_FIRST_RELEASE}`)
+    }
+  }
 
   const ieDest = input.dest.indIEDest
   let destIe = ''
@@ -464,16 +502,24 @@ export function buildNfeXml(input: NfeInput, accessKey: string): { xml: string; 
   if (ieDest === '9' && input.tpNF === '1' && input.indFinal !== '1') w.fail('ide.indFinal', 'Destinatário não contribuinte exige consumidor final (rej. 696)')
 
   // ---- det --------------------------------------------------------------------------------------------------------------------------
-  const built = input.items.map(it => itemXml(w, input, it, from2027))
+  const built = input.items.map(it => itemXml(w, input, crt, it, from2027))
   // Rej. 600 (RF-NFE-67): a não contribuinte, na nota de saída, só os CSOSN que a tabela marca (102, 103, 300, 400 e 500); fora os CFOP de
   // demonstração, conserto e reparo. A exceção do MEI (5904 e 6904) é do CRT 4, que o NFE.E7.P2 abre.
   if (ieDest === '9' && input.tpNF === '1') {
     const refusedCodes = new Set<string>()
     for (const it of input.items) {
-      const found = icmsGroupOf(input.emit.CRT, it.icms.code)
+      const found = icmsGroupOf(crt, it.icms.code)
       if (found.ok && found.spec.side === 'CSOSN' && !found.spec.nonContributor && !REJ_600_EXEMPT_CFOP.includes(it.CFOP ?? '')) refusedCodes.add(it.icms.code as string)
     }
     for (const code of refusedCodes) w.fail('dest.indIEDest', `CSOSN ${code} não é aceito para destinatário não contribuinte (rej. 600)`)
+  }
+  // `NFE-API#5` (RF-NFE-105, rej. 694): a interestadual a consumidor final não contribuinte, de emitente do regime normal, pede o `ICMSUFDest`
+  // por item — a web ainda não o grava (o NFE.E7.P6 o escreve): o item que o pediria é recusado. Fora: CST 40 e 41 e os CFOP 6552, 6922 e 6929.
+  if ((crt === '2' || crt === '3') && input.tpNF === '1' && input.idDest === '2' && input.indFinal === '1' && ieDest === '9') {
+    for (const it of input.items) {
+      if (ICMS_UF_DEST_EXEMPT_CST.includes(it.icms.code ?? '') || ICMS_UF_DEST_EXEMPT_CFOP.includes(it.CFOP ?? '')) continue
+      w.fail(`det[${it.numbered.itemId}].icmsUfDest`, `Interestadual a consumidor final não contribuinte pede o ICMSUFDest (rej. 694) — ${OUT_OF_FIRST_RELEASE}`)
+    }
   }
 
   // ---- pagamento e cobrança ---------------------------------------------------------------------------------------------------------
@@ -551,7 +597,7 @@ export function buildNfeXml(input: NfeInput, accessKey: string): { xml: string; 
   let infAdic = ''
   if (emissionDate) {
     const text = w.try('infAdic.infCpl', () => {
-      const info = complementaryInfo(simplesTexts(input.emit.CRT, emissionDate), input.note ?? null)
+      const info = complementaryInfo(simplesTexts(crt, emissionDate), input.note ?? null)
       return info === null ? '' : nfeText(info, 1, 5000)
     })
     if (text) infAdic = xmlGroup('infAdic', xmlElement('infCpl', text))

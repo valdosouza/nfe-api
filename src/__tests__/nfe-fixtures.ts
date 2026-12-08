@@ -3,7 +3,7 @@
 import { signXml } from 'fiscal-api'
 import { buildAccessKey } from '../nfe/access-key'
 import { numberItems } from '../nfe/item-numbering'
-import type { NfeInput, NfeItemInput, NfeItemSimples } from '../nfe/nfe-builder'
+import type { NfeInput, NfeItemInput, NfeItemSimples, NfePisCofinsInput } from '../nfe/nfe-builder'
 import { testA1 } from './test-a1'
 
 export const SETES_CNPJ = '07742094000113'
@@ -87,3 +87,37 @@ export const sale2027 = (dhEmi = '2027-01-15T10:15:30-03:00', over: Partial<NfeI
   }),
   key: saleKey({ emissionDate: dhEmi.slice(0, 10) }),
 })
+
+// ---- NFE.E7.P3 — a nota de emitente do regime normal (CRT 3): ICMS por CST e PIS/COFINS com alíquota ------------------------------------
+const contribution = (CST: string, vBC: string, pAliq: string, value: string): NfePisCofinsInput => ({ CST, vBC, pAliq, value })
+/** PIS e COFINS dos casos PCG-002 (CST 01, 1,65 % e 7,60 %) e PCG-003 (CST 02, 2,10 % e 9,90 %) do vetor `nfe-pis-cofins-grupos.json`, base 100,00. */
+export const PCG_002 = { pis: contribution('01', '100.00', '1.65', '1.65'), cofins: contribution('01', '100.00', '7.60', '7.60') }
+export const PCG_003 = { pis: contribution('02', '100.00', '2.10', '2.10'), cofins: contribution('02', '100.00', '9.90', '9.90') }
+/** Item de R$ 100,00 com ICMS CST 00 (12 %) e o PIS/COFINS do PCG-002 (1º item) ou do PCG-003 (2º). */
+export const crt3Item = (index: 0 | 1, over: Partial<NfeItemInput> = {}): NfeItemInput => saleItem(index, {
+  qCom: '1', vUnCom: '100', qTrib: '1', vUnTrib: '100', vProdCents: 10000, vTotTribCents: 0,
+  icms: { orig: '0', code: '00', modBC: '3', vBC: '100.00', pICMS: '12.00', vICMS: '12.00' }, ...(index === 0 ? PCG_002 : PCG_003), ...over,
+})
+/** Venda à vista de emitente de CRT 3 na data pedida (`AAAA-MM-DD`), com a chave do mesmo mês; total = R$ 100,00 por item. */
+export const crt3Sale = (date: string, over: Partial<NfeInput> = {}, items: NfeItemInput[] = [crt3Item(0), crt3Item(1)]): { input: NfeInput; key: string } => {
+  const base = saleInput()
+  return {
+    input: saleInput({
+      dhEmi: `${date}T10:15:30-03:00`, emit: { ...base.emit, CRT: '3' }, items, erpTotalCents: items.length * 10000, installments: [],
+      payments: [{ tPag: '01', cents: items.length * 10000 }], ...over,
+    }),
+    key: saleKey({ emissionDate: date }),
+  }
+}
+/** Devolução de venda própria de emitente de CRT 3 (nota de ENTRADA), na data pedida, com os dois itens referenciando a chave de origem dada. */
+export const crt3Return = (date: string, originKey: string, over: Partial<NfeInput> = {}): { input: NfeInput; key: string } => {
+  const base = returnSaleInput()
+  const items = base.items.map((it, i): NfeItemInput => ({
+    ...it,
+    icms: { orig: '0', code: '00', modBC: '3', vBC: i === 0 ? '1500.00' : '1000.00', pICMS: '12.00', vICMS: i === 0 ? '180.00' : '120.00' },
+    pis: i === 0 ? contribution('98', '0.00', '0.00', '0.00') : contribution('50', '1000.00', '1.65', '16.50'),
+    cofins: i === 0 ? contribution('98', '0.00', '0.00', '0.00') : contribution('50', '1000.00', '7.60', '76.00'),
+    origin: { accessKey: originKey, numbered: it.origin!.numbered },
+  }))
+  return { input: { ...base, dhEmi: `${date}T09:00:00-03:00`, emit: { ...base.emit, CRT: '3' }, items, ...over }, key: returnKey({ emissionDate: date }) }
+}

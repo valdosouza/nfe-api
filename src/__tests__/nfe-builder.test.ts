@@ -218,7 +218,10 @@ describe('NFE.E5.P3.T2 — formato impossível, coerência com a chave e perfil 
 
   it('fora do 1º release: regime normal, exterior, entrada que não é devolução, contingência', () => {
     const out = (input: NfeInput, key = KEY) => fieldsOf(input, key).filter(f => f.includes('fora-do-primeiro-release'))
-    expect(out(saleInput({ emit: { ...base.emit, CRT: '3' } }))).toEqual(['emit.CRT: Regime 3 — fora-do-primeiro-release'])
+    // NFE.E7.P3: o CRT 3 é escrito, mas a venda de 01/07/2026 em diante segue recusada até o grupo de IBS/CBS do regime regular (NFE-API#11); o 2 e o 4 seguem fora.
+    expect(out(saleInput({ emit: { ...base.emit, CRT: '3' } }))).toEqual(['emit.CRT: Regime 3 sem o grupo de IBS/CBS do regime regular (rej. 1115) — fora-do-primeiro-release'])
+    expect(out(saleInput({ emit: { ...base.emit, CRT: '2' } }))).toEqual(['emit.CRT: Regime 2 — fora-do-primeiro-release'])
+    expect(out(saleInput({ emit: { ...base.emit, CRT: '4' } }))).toEqual(['emit.CRT: Regime 4 — fora-do-primeiro-release'])
     expect(out(saleInput({ idDest: '3' }))).toHaveLength(1)
     expect(out(saleInput({ tpNF: '0' }))).toEqual(['ide.tpNF: Nota de entrada que não é devolução — fora-do-primeiro-release'])
   })

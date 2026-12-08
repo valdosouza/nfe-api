@@ -1,8 +1,8 @@
 /**
  * NFE.E7.P4.T1 (mudança 3 da ficha) — o grupo de ICMS de cada CST e de cada CSOSN sai pela tabela, com as tags na ordem do leiaute, e passa
  * no XSD local; as recusas saem com o caminho e o motivo. Os casos são os do vetor `projetos/fiscal-api/SUBJECT/VETORES_TESTE/nfe-icms-grupos.json`
- * do Vault (ICG-001 a ICG-008 e ICG-R01 a ICG-R06), copiados aqui com o id. O lado CST se prova pelo escritor do grupo: a nota inteira de
- * CRT 2 e 3 segue recusada até o NFE.E7.P3.
+ * do Vault (ICG-001 a ICG-008 e ICG-R01 a ICG-R06), copiados aqui com o id. O lado CST se prova aqui pelo escritor do grupo; a nota inteira
+ * de CRT 3 está em `nfe-crt3.test.ts` (NFE.E7.P3) e a de CRT 2 segue recusada até o NFE.E7.P2.
  */
 import { validateMessage } from '../authority/xsd'
 import { icmsGroupXml, type NfeIcmsInput } from '../nfe/icms-groups'
@@ -228,9 +228,9 @@ describe('NFE.E7.P4.T1 — na nota inteira do CRT 1: o CSOSN 900 do piloto, os t
     expect(fieldsOf(two)).toEqual(['dest.indIEDest: CSOSN 101 não é aceito para destinatário não contribuinte (rej. 600)'])
   })
 
-  it('o CRT 3 segue recusado neste passo (o NFE.E7.P3 o abre): a nota com CST não monta, e a recusa é só a do regime', () => {
+  it('NFE.E7.P3: a venda de CRT 3 de 24/11/2026 com CST segue recusada, e a recusa é só a do grupo de IBS/CBS do regime regular (NFE-API#11)', () => {
     const base = saleInput()
-    expect(fieldsOf(note({ emit: { ...base.emit, CRT: '3' } }, { icms: { orig: '0', code: '00', ...BC } }))).toEqual(['emit.CRT: Regime 3 — fora-do-primeiro-release'])
+    expect(fieldsOf(note({ emit: { ...base.emit, CRT: '3' } }, { icms: { orig: '0', code: '00', ...BC } }))).toEqual(['emit.CRT: Regime 3 sem o grupo de IBS/CBS do regime regular (rej. 1115) — fora-do-primeiro-release'])
   })
 })
 

@@ -8,7 +8,7 @@ import { HOMOLOGATION_TEXT } from './homologation'
 
 /**
  * CAMADA 1 DA PRÉ-VALIDAÇÃO (NFE.E5.P5 — D-NE43, D-NE253; ficha-nfe-e5-p5-camada1.md). Um SEGUNDO olhar, independente do builder, sobre o XML
- * CANDIDATO (pré-assinatura): as 14 regras do 1º release (emitente do PR, CRT 1, modelo 55, `tpEmis` 1) que a nfe-api DERIVA, mais o XSD. Violação =
+ * CANDIDATO (pré-assinatura): as 15 regras do 1º release (emitente do PR, CRT 1 e 3, modelo 55, `tpEmis` 1) que a nfe-api DERIVA, mais o XSD. Violação =
  * 422 com a lista INTEIRA, sem abrir tentativa. PURA: não toca banco, rede, relógio nem segredo — o relógio e os dados de fora entram pelo
  * `Layer1Context`; o XML é lido SÓ pelo leitor estrito do núcleo (nunca por recorte de valor) e nada do builder é importado; o único recorte de texto é o do R10, que apenas INSERE a `ds:Signature` de forma antes do fechamento da raiz (nome da raiz vindo do leitor, sem procurar tag por literal — cerca N17 do núcleo).
  */
@@ -30,7 +30,7 @@ export interface Layer1Context {
 }
 
 export interface Layer1Violation {
-  /** R1 a R14. */
+  /** R1 a R15. */
   rule: string
   /** IDs do catálogo fiscal (a R3 serve a RF-NFE-13 e a 55). */
   rf: readonly string[]
@@ -72,6 +72,7 @@ export const LAYER1_RULES: readonly Layer1Rule[] = Object.freeze([
   { id: 'R12', rf: ['RF-NFE-16'], rejections: [214], source: 'AI:4358', mocVersion: MOC, owner: OWNER, ntReview: NO_NT },
   { id: 'R13', rf: ['RF-NFE-56'], rejections: [871, 904, 865], source: 'AI:7884, 10283, 10355; D-NE48', mocVersion: MOC, owner: OWNER, ntReview: 'NT 2023.004 v1.20' },
   { id: 'R14', rf: ['RF-DEV-03'], rejections: [1010, 321, 236, 316], source: 'nt-2025-002-v1-53.txt:5232-5262; D-NE219; MOC Anexo I rej. 236, 316', mocVersion: MOC, owner: OWNER, ntReview: 'NT 2025.002 v1.53' },
+  { id: 'R15', rf: ['RF-CAL-10', 'RF-NFE-105'], rejections: [1115, 694], source: 'nt-2025-002-v1-53.txt:2743-2771 (UB12-10); AI:7169-7255 (NA01-20)', mocVersion: MOC, owner: OWNER, ntReview: 'NT 2025.002 v1.53' },
 ])
 
 const NFE_NS = 'http://www.portalfiscal.inf.br/nfe'
@@ -89,6 +90,15 @@ export const LAYER1_FORBIDDEN_CNF: readonly string[] = Object.freeze([
   '00000000', '11111111', '22222222', '33333333', '44444444', '55555555', '66666666', '77777777', '88888888', '99999999',
   '12345678', '23456789', '34567890', '45678901', '56789012', '67890123', '78901234', '89012345', '90123456', '01234567',
 ])
+/**
+ * R15 — CÓPIAS próprias da camada (paridade com o builder provada no teste, como a dos cNF): a data a partir da qual o fisco rejeita a NF-e de
+ * emitente de CRT 3 sem o grupo `IBSCBS` (rej. 1115, regra UB12-10), o `AAMM` da chave referenciada a partir do qual a devolução deixa de caber
+ * na Exceção 1 dessa regra, e os CFOP e os CST de ICMS em que a regra do `ICMSUFDest` (rej. 694, NA01-20) não se aplica.
+ */
+export const LAYER1_IBSCBS_REGULAR_FROM = '2026-07-01'
+export const LAYER1_IBSCBS_REGULAR_ORIGIN_FROM = '2701'
+export const LAYER1_UF_DEST_EXEMPT_CFOP: readonly string[] = Object.freeze(['6552', '6922', '6929'])
+export const LAYER1_UF_DEST_EXEMPT_CST: readonly string[] = Object.freeze(['40', '41'])
 /** `ds:Signature` só de FORMA (estrutura mínima do xmldsig com valores de preenchimento): prova a estrutura que o `TNFe` exige, não a assinatura. */
 const FORM_SIGNATURE = '<Signature xmlns="http://www.w3.org/2000/09/xmldsig#"><SignedInfo>'
   + '<CanonicalizationMethod Algorithm="http://www.w3.org/TR/2001/REC-xml-c14n-20010315"/>'
@@ -247,7 +257,8 @@ function rulesR4(doc: Doc, c: Collector): void {
   const mod = val(ide, 'mod'), crt = val(doc.emit, 'CRT')
   if (mod !== null && mod !== '55') c.add('R4', null, 'ide/mod', 'Modelo diferente de 55 — fora do 1º release')
   if (crt === null) c.missing('R4', 'emit/CRT')
-  else if (crt !== '1') c.add('R4', null, 'emit/CRT', 'Regime tributário diferente de 1 (Simples Nacional) — fora do 1º release')
+  // NFE.E7.P3: o perfil tem o CRT 1 (Simples) e o 3 (regime normal); o 2 e o 4 seguem fora (NFE.E7.P2)
+  else if (crt !== '1' && crt !== '3') c.add('R4', null, 'emit/CRT', 'Regime tributário fora do perfil (1 Simples Nacional; 3 regime normal) — fora do 1º release')
   if (procEmi === null) c.missing('R4', 'ide/procEmi')
   if (serie === null) c.missing('R4', 'ide/serie')
   else if (/^[0-9]+$/.test(serie)) {
@@ -417,6 +428,48 @@ function rulesR13R14(doc: Doc, c: Collector): void {
   }
 }
 
+/** O CST do grupo de ICMS do item (`imposto/ICMS/<grupo>/CST`); `null` quando o item não tem o grupo ou o grupo é de CSOSN. */
+const icmsCstOf = (imposto: XmlNode | null): string | null => {
+  const icms = child(imposto, 'ICMS')
+  if (!icms) return null
+  for (let i = 0; i < icms.childNodes.length; i++) if (isEl(icms.childNodes[i])) return val(icms.childNodes[i], 'CST')
+  return null
+}
+
+/**
+ * R15 (NFE.E7.P3 — `NFE-API#11`, `NFE-API#5`): o que o fisco pede do emitente do regime normal e a nfe-api ainda não escreve. O segundo olhar
+ * confere o XML, não a intenção do builder: o item que TRAZ o grupo não acende.
+ * - rej. 1115 (UB12-10, RF-CAL-10): `emit/CRT` 3 e item sem `imposto/IBSCBS`, na venda (`finNFe` 1) com `dhEmi` de 01/07/2026 em diante e na
+ *   devolução (`finNFe` 4) em que alguma chave referenciada (no item ou no cabeçalho) é de 2027 em diante — a devolução que só referencia nota
+ *   anterior a 2027 fica fora (Exceção 1 da regra);
+ * - rej. 694 (NA01-20, RF-NFE-105): `emit/CRT` 2 ou 3, nota de saída, interestadual, a consumidor final não contribuinte, e item sem
+ *   `imposto/ICMSUFDest` — fora o item de CST 40 ou 41 e o de CFOP 6552, 6922 ou 6929 (as outras exceções da regra não são reconhecidas: recusa a mais).
+ */
+function rulesR15(doc: Doc, c: Collector): void {
+  const ide = doc.ide
+  const crt = val(doc.emit, 'CRT')
+  if (crt === '3') {
+    const dh = val(ide, 'dhEmi')
+    const date = dh !== null && DH_EMI.test(dh) ? dh.slice(0, 10) : null                 // `dhEmi` fora da forma é do R2
+    const keys = [...children(ide, 'NFref').map(n => val(n, 'refNFe')), ...doc.dets.map(d => val(child(d, 'DFeReferenciado'), 'chaveAcesso'))]
+    const refersFrom2027 = keys.some(k => k !== null && /^[0-9]{44}$/.test(k) && k.slice(2, 6) >= LAYER1_IBSCBS_REGULAR_ORIGIN_FROM)
+    if ((doc.finNFe === '1' && date !== null && date >= LAYER1_IBSCBS_REGULAR_FROM) || (doc.finNFe === '4' && refersFrom2027)) {
+      doc.dets.forEach((d, i) => {
+        if (!child(child(d, 'imposto'), 'IBSCBS')) c.add('R15', 1115, `det[${i + 1}]/imposto/IBSCBS`, 'Emitente do regime normal (CRT 3): item sem o grupo de IBS/CBS')
+      })
+    }
+  }
+  if ((crt === '2' || crt === '3') && val(ide, 'tpNF') === '1' && val(ide, 'idDest') === '2' && val(ide, 'indFinal') === '1' && val(doc.dest, 'indIEDest') === '9') {
+    doc.dets.forEach((d, i) => {
+      const imposto = child(d, 'imposto')
+      if (child(imposto, 'ICMSUFDest')) return
+      const cfop = val(child(d, 'prod'), 'CFOP'), cst = icmsCstOf(imposto)
+      if ((cfop !== null && LAYER1_UF_DEST_EXEMPT_CFOP.includes(cfop)) || (cst !== null && LAYER1_UF_DEST_EXEMPT_CST.includes(cst))) return
+      c.add('R15', 694, `det[${i + 1}]/imposto/ICMSUFDest`, 'Interestadual a consumidor final não contribuinte: item sem o ICMSUFDest')
+    })
+  }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------------------------
 // A camada
 // ---------------------------------------------------------------------------------------------------------------------------------------
@@ -456,6 +509,7 @@ export async function validateCandidate(xml: string, ctx: Layer1Context): Promis
   rulesR7(doc, c)
   rulesR8R9(doc, ctx, at, c)
   rulesR13R14(doc, c)
+  rulesR15(doc, c)
   await rulesR10(xml, top.localName ?? top.nodeName, c)
   return c.list
 }

@@ -6,8 +6,9 @@
  */
 import { validateMessage } from '../authority/xsd'
 import { numberItems } from '../nfe/item-numbering'
+import { assertLayer1, validateCandidate, type Layer1Context, type Layer1Violation } from '../nfe/layer1'
 import { buildNfeXml, IBSCBS_REGULAR_FROM, IBSCBS_REGULAR_ORIGIN_FROM, ICMS_UF_DEST_EXEMPT_CFOP, ICMS_UF_DEST_EXEMPT_CST, type NfeInput, type NfeItemInput } from '../nfe/nfe-builder'
-import { crt3Item, crt3Return, crt3Sale, saleInput, saleItem, saleKey, signNfe, simplesFor } from './nfe-fixtures'
+import { crt3Item, crt3Return, crt3Sale, saleInput, saleItem, saleKey, SETES_CNPJ, signNfe, simplesFor } from './nfe-fixtures'
 
 jest.setTimeout(120_000)
 
@@ -197,5 +198,85 @@ describe('NFE.E7.P3 — a operação que pede o ICMSUFDest é recusada por item 
 
   it('a venda de CRT 3 recusada pelo grupo de IBS/CBS também mostra o que pede o ICMSUFDest: a lista vem inteira', () => {
     expect(fieldsOf(crt3Sale('2026-11-24', interstate, [crt3Item(0, { CFOP: '6108' }), crt3Item(1, { CFOP: '6922' })]))).toEqual([NO_GROUP, UF_DEST(10)])
+  })
+})
+
+describe('NFE.E7.P3 — a camada 1 sobre a nota de CRT 3 (R4 aceita o regime; R15 espelha as duas recusas no XML)', () => {
+  /** O relógio da nota de junho (a R2 recusa `dhEmi` com mais de 30 dias: a venda de CRT 3 anterior a 01/07/2026 só existe em teste). */
+  const JUNE: Layer1Context = { environment: 'H', emitterUf: 'PR', emitterCnpj: SETES_CNPJ, authorizerUf: 'PR', now: new Date('2026-06-15T12:00:00-03:00'), erpTotalCents: 20000, csrtRequired: true }
+  const june = (items?: NfeItemInput[]): string => { const s = crt3Sale('2026-06-15', {}, items); return buildNfeXml(s.input, s.key).xml }
+  const swap = (xml: string, from: string, to: string): string => {
+    expect(xml.split(from).length - 1).toBe(1)
+    return xml.replace(from, to)
+  }
+  /** A nota de junho virada, NO XML, em interestadual a consumidor final não contribuinte (o builder a recusaria: o segundo olhar lê o XML). */
+  const toNonContributor = (xml: string): string => swap(swap(swap(xml, '<idDest>1</idDest>', '<idDest>2</idDest>'), '<indFinal>0</indFinal>', '<indFinal>1</indFinal>'), '<indIEDest>1</indIEDest>', '<indIEDest>9</indIEDest>')
+  const of = (v: Layer1Violation[], rule: string): Layer1Violation[] => v.filter(x => x.rule === rule)
+  const NO_UF_DEST = 'Interestadual a consumidor final não contribuinte: item sem o ICMSUFDest'
+  const ufDest = (n: number) => ({ rule: 'R15', rf: ['RF-CAL-10', 'RF-NFE-105'], rejection: 694, field: `det[${n}]/imposto/ICMSUFDest`, message: NO_UF_DEST })
+  const ibscbs = (n: number) => ({ rule: 'R15', rf: ['RF-CAL-10', 'RF-NFE-105'], rejection: 1115, field: `det[${n}]/imposto/IBSCBS`, message: 'Emitente do regime normal (CRT 3): item sem o grupo de IBS/CBS' })
+
+  it('(a) a venda de CRT 3 de 15/06/2026 do builder passa nas 15 regras, e assertLayer1 não lança', async () => {
+    expect(await validateCandidate(june(), JUNE)).toEqual([])
+    await expect(assertLayer1(june(), JUNE)).resolves.toBeUndefined()
+  })
+
+  it('a fronteira da data no XML: 30/06/2026 passa; 01/07/2026 acende a R15 (1115) nos dois itens', async () => {
+    // a data é trocada NO XML (o builder recusa a venda de julho): a chave segue a de junho, e em julho o R1 acusa o mês — a asserção é da R15
+    const at = (date: string): Promise<Layer1Violation[]> => validateCandidate(june().split('2026-06-15T').join(`${date}T`), { ...JUNE, now: new Date(`${date}T12:00:00-03:00`) })
+    expect(await at('2026-06-30')).toEqual([])
+    expect(of(await at('2026-07-01'), 'R15')).toEqual([ibscbs(1), ibscbs(2)])
+    expect(of(await at('2026-12-31'), 'R15')).toEqual([ibscbs(1), ibscbs(2)])
+  })
+
+  it('(c) a nota de junho como interestadual a consumidor final não contribuinte: 694 por item, nenhuma 1115', async () => {
+    const v = await validateCandidate(toNonContributor(june()), JUNE)
+    expect(of(v, 'R15')).toEqual([ufDest(1), ufDest(2)])
+    expect(v.filter(x => x.rejection === 1115)).toEqual([])
+  })
+
+  it('fora da condição da nota a 694 não acende: falta um dos três (idDest, indFinal, indIEDest)', async () => {
+    const xml = june()
+    const two = [
+      swap(swap(xml, '<indFinal>0</indFinal>', '<indFinal>1</indFinal>'), '<indIEDest>1</indIEDest>', '<indIEDest>9</indIEDest>'),     // interna
+      swap(swap(xml, '<idDest>1</idDest>', '<idDest>2</idDest>'), '<indIEDest>1</indIEDest>', '<indIEDest>9</indIEDest>'),             // sem consumidor final
+      swap(swap(xml, '<idDest>1</idDest>', '<idDest>2</idDest>'), '<indFinal>0</indFinal>', '<indFinal>1</indFinal>'),                 // a contribuinte
+    ]
+    for (const x of two) expect(of(await validateCandidate(x, JUNE), 'R15')).toEqual([])
+    // nota de entrada (tpNF 0) na mesma condição: fora
+    expect(of(await validateCandidate(swap(toNonContributor(xml), '<tpNF>1</tpNF>', '<tpNF>0</tpNF>'), JUNE), 'R15')).toEqual([])
+  })
+
+  it('o item de CST 40 ou 41, o de CFOP 6552, 6922 ou 6929 e o que TRAZ o ICMSUFDest ficam fora; os outros acendem', async () => {
+    for (const code of ICMS_UF_DEST_EXEMPT_CST) {
+      const xml = toNonContributor(june([crt3Item(0, { icms: { orig: '0', code } }), crt3Item(1)]))
+      expect([code, of(await validateCandidate(xml, { ...JUNE, erpTotalCents: 20000 }), 'R15')]).toEqual([code, [ufDest(2)]])
+    }
+    for (const cfop of ICMS_UF_DEST_EXEMPT_CFOP) {
+      const xml = toNonContributor(june([crt3Item(0), crt3Item(1, { CFOP: cfop })]))
+      expect([cfop, of(await validateCandidate(xml, JUNE), 'R15')]).toEqual([cfop, [ufDest(1)]])
+    }
+    // CST 50 (suspensão) e CFOP vizinho não são exceção
+    const others = toNonContributor(june([crt3Item(0, { icms: { orig: '0', code: '50' } }), crt3Item(1, { CFOP: '6923' })]))
+    expect(of(await validateCandidate(others, JUNE), 'R15')).toEqual([ufDest(1), ufDest(2)])
+    // o item 1 com o grupo no XML (só a forma: o conteúdo é do NFE.E7.P6): não acende
+    const withGroup = swap(toNonContributor(june()), '</COFINS></imposto></det><det nItem="2">', '</COFINS><ICMSUFDest><vBCUFDest>100.00</vBCUFDest></ICMSUFDest></imposto></det><det nItem="2">')
+    expect(of(await validateCandidate(withGroup, JUNE), 'R15')).toEqual([ufDest(2)])
+  })
+
+  it('o Simples (CRT 1) na mesma operação não acende a R15; o CRT 2 acende a 694 (e o R4, que o tira do perfil)', async () => {
+    const base = toNonContributor(june())
+    expect(of(await validateCandidate(swap(base, '<CRT>3</CRT>', '<CRT>1</CRT>'), JUNE), 'R15')).toEqual([])
+    const v2 = await validateCandidate(swap(base, '<CRT>3</CRT>', '<CRT>2</CRT>'), JUNE)
+    expect([of(v2, 'R15'), of(v2, 'R4').map(x => x.field)]).toEqual([[ufDest(1), ufDest(2)], ['emit/CRT']])
+  })
+
+  it('as duas juntas: a venda de 24/11/2026 de CRT 3, interestadual a não contribuinte, sai com a 1115 e a 694 de cada item', async () => {
+    const s = saleInput()
+    const xml = toNonContributor(swap(buildNfeXml(s, saleKey()).xml, '<CRT>1</CRT>', '<CRT>3</CRT>'))
+    const v = of(await validateCandidate(xml, { ...JUNE, now: new Date('2026-11-24T10:20:00-03:00'), erpTotalCents: 400000 }), 'R15')
+    expect(v.map(x => [x.rejection, x.field])).toEqual([
+      [1115, 'det[1]/imposto/IBSCBS'], [1115, 'det[2]/imposto/IBSCBS'], [694, 'det[1]/imposto/ICMSUFDest'], [694, 'det[2]/imposto/ICMSUFDest'],
+    ])
   })
 })

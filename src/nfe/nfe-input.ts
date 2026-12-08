@@ -26,7 +26,7 @@ import type { CsrtProof } from './tech-responsible'
  *  - ICMS e IPI (NFE.E7.P4): o registro inteiro do ICMS e o IPI de saída ad valorem vão ao builder como foram gravados (a nfe-api não
  *    calcula, D-NE248); a ponte só recusa o que nenhum grupo leva (FCP-ST retido, IPI por quantidade, IPI na devolução, IPI de CST não tributado com valor).
  * Devolve a entrada ou lança `HttpError` 422 `FISCAL_DOCUMENT_INVALID` com TODAS as violações de uma vez (D-NE43). O que é regra de
- * conteúdo do leiaute (campo vazio, tamanho, domínio) fica com o builder; a lista das 14 regras da camada 1 é do NFE.E5.P5.
+ * conteúdo do leiaute (campo vazio, tamanho, domínio) fica com o builder; a lista das regras da camada 1 (15 desde o NFE.E7.P3) é do NFE.E5.P5.
  */
 
 export interface NfeInputSources {

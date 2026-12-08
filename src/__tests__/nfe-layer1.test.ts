@@ -1,5 +1,6 @@
 /**
- * NFE.E5.P5.T1 — a camada 1 da pré-validação: as 14 regras do 1º release, sobre o XML candidato do builder, com a lista INTEIRA de violações
+ * NFE.E5.P5.T1 — a camada 1 da pré-validação: as regras do 1º release (14 do NFE.E5.P5 e a R15 do NFE.E7.P3 — o regime normal), sobre o XML
+ * candidato do builder, com a lista INTEIRA de violações
  * (D-NE43, D-NE253; ficha-nfe-e5-p5-camada1.md §6). Cada regra tem a sua prova; o conjunto de regras que cada violação acende é dito no teste.
  */
 import fs from 'fs'
@@ -9,8 +10,11 @@ import { CUF, ufOfCode } from '../authority/messages'
 import { FORBIDDEN_CNF } from '../nfe/access-key'
 import { MAX_FIELDS } from '../nfe/errors'
 import { numberItems } from '../nfe/item-numbering'
-import { assertLayer1, LAYER1_FORBIDDEN_CNF, LAYER1_RULES, validateCandidate, type Layer1Context, type Layer1Violation } from '../nfe/layer1'
-import { buildNfeXml } from '../nfe/nfe-builder'
+import {
+  assertLayer1, LAYER1_FORBIDDEN_CNF, LAYER1_IBSCBS_REGULAR_FROM, LAYER1_IBSCBS_REGULAR_ORIGIN_FROM, LAYER1_RULES, LAYER1_UF_DEST_EXEMPT_CFOP, LAYER1_UF_DEST_EXEMPT_CST,
+  validateCandidate, type Layer1Context, type Layer1Violation,
+} from '../nfe/layer1'
+import { buildNfeXml, IBSCBS_REGULAR_FROM, IBSCBS_REGULAR_ORIGIN_FROM, ICMS_UF_DEST_EXEMPT_CFOP, ICMS_UF_DEST_EXEMPT_CST } from '../nfe/nfe-builder'
 import { returnKey, returnSaleInput, sale2027, SETES_CNPJ, saleInput, saleItem, saleKey } from './nfe-fixtures'
 
 jest.setTimeout(120_000)
@@ -46,8 +50,8 @@ const thrown = async (xml: string, ctx: Layer1Context = SALE): Promise<{ status?
 }
 
 describe('o catálogo (D-NE43) e o candidato válido', () => {
-  it('14 regras R1 a R14, cada uma com RF, rejeições, fonte, versão do MOC, dono e revisão por NT', () => {
-    expect(LAYER1_RULES.map(r => r.id)).toEqual(Array.from({ length: 14 }, (_, i) => `R${i + 1}`))
+  it('15 regras R1 a R15, cada uma com RF, rejeições, fonte, versão do MOC, dono e revisão por NT', () => {
+    expect(LAYER1_RULES.map(r => r.id)).toEqual(Array.from({ length: 15 }, (_, i) => `R${i + 1}`))
     for (const r of LAYER1_RULES) {
       for (const k of ['rf', 'rejections', 'source', 'mocVersion', 'owner', 'ntReview'] as const) expect([r.id, k, r[k].length > 0]).toEqual([r.id, k, true])
       expect(r.owner).toBe('nfe-api · camada 1')
@@ -56,6 +60,15 @@ describe('o catálogo (D-NE43) e o candidato válido', () => {
 
   it('a lista dos 20 cNF proibidos é cópia da do builder (paridade)', () => {
     expect([...LAYER1_FORBIDDEN_CNF].sort()).toEqual([...FORBIDDEN_CNF].sort())
+  })
+
+  it('NFE.E7.P3: a data, o AAMM da origem, os CFOP e os CST da R15 são cópia dos do builder (paridade)', () => {
+    expect(LAYER1_IBSCBS_REGULAR_FROM).toBe(IBSCBS_REGULAR_FROM)
+    expect(LAYER1_IBSCBS_REGULAR_ORIGIN_FROM).toBe(IBSCBS_REGULAR_ORIGIN_FROM)
+    expect([...LAYER1_UF_DEST_EXEMPT_CFOP]).toEqual([...ICMS_UF_DEST_EXEMPT_CFOP])
+    expect([...LAYER1_UF_DEST_EXEMPT_CST]).toEqual([...ICMS_UF_DEST_EXEMPT_CST])
+    expect([LAYER1_IBSCBS_REGULAR_FROM, LAYER1_IBSCBS_REGULAR_ORIGIN_FROM, [...LAYER1_UF_DEST_EXEMPT_CFOP], [...LAYER1_UF_DEST_EXEMPT_CST]])
+      .toEqual(['2026-07-01', '2701', ['6552', '6922', '6929'], ['40', '41']])                    // o valor escrito, não só a igualdade
   })
 
   it('a venda e a devolução do builder passam SEM violação, e assertLayer1 não lança', async () => {
@@ -179,9 +192,13 @@ describe('R4 — emissão normal (rej. 556, 244, 503)', () => {
     }
   })
 
-  it('modelo 65 e CRT 3 saem do perfil (R4); procEmi, série e CRT ausentes são violação, não exceção', async () => {
+  it('modelo 65 e CRT 2 e 4 saem do perfil (R4); o CRT 3 é do perfil (NFE.E7.P3); procEmi, série e CRT ausentes são violação, não exceção', async () => {
     expect(of(await run('R4', swap(sale(), '<mod>55</mod>', '<mod>65</mod>')), 'R4').map(x => x.field)).toEqual(['ide/mod'])
-    expect(of(await run('R4', swap(sale(), '<CRT>1</CRT>', '<CRT>3</CRT>')), 'R4').map(x => x.field)).toEqual(['emit/CRT'])
+    for (const crt of ['2', '4', '5', '0', '']) {
+      const v = of(await run('R4', swap(sale(), '<CRT>1</CRT>', `<CRT>${crt}</CRT>`)), 'R4')
+      expect([crt, v.map(x => x.field), v.map(x => x.rejection)]).toEqual([crt, ['emit/CRT'], [null]])
+    }
+    expect(of(await run('R4', swap(sale(), '<CRT>1</CRT>', '<CRT>3</CRT>')), 'R4')).toEqual([])
     for (const [tag, field] of [['procEmi', 'ide/procEmi'], ['serie', 'ide/serie'], ['CRT', 'emit/CRT']]) {
       const v = await run('R4', sale().replace(new RegExp(`<${tag}>[^<]*</${tag}>`), ''))
       expect(of(v, 'R4').map(x => x.field)).toContain(field)
@@ -573,7 +590,57 @@ describe('escapes achados pelo gate adversarial (sondas permanentes)', () => {
   })
 })
 
-describe('NFE.E5.P6 — a nota do Simples de 2027 com o grupo passa nas 14 regras (o XSD é o do PL_010h)', () => {
+describe('NFE.E7.P3 — R15: o que o fisco pede do regime normal e a nfe-api ainda não escreve (rej. 1115 e 694)', () => {
+  const crt3 = (xml: string): string => swap(xml, '<CRT>1</CRT>', '<CRT>3</CRT>')
+  const NO_GROUP = 'Emitente do regime normal (CRT 3): item sem o grupo de IBS/CBS'
+  const ibscbs = (n: number) => ({ rule: 'R15', rf: ['RF-CAL-10', 'RF-NFE-105'], rejection: 1115, field: `det[${n}]/imposto/IBSCBS`, message: NO_GROUP })
+  const refOf = (xml: string): string => /<chaveAcesso>(\d{44})<\/chaveAcesso>/.exec(xml)![1]
+  /** A mesma chave com outro `AAMM` e o DV refeito (a chave segue bem formada: o R14 não acende). */
+  const keyOf = (key: string, aamm: string): string => { const body = key.slice(0, 2) + aamm + key.slice(6, 43); return body + mod11Ascii48(body) }
+
+  it('(b) a venda de 24/11/2026 com o CRT trocado para 3: 1115 nos dois itens, só a R15 — o R4 não acende', async () => {
+    const v = await run('R15', crt3(sale()))
+    expect(v).toEqual([ibscbs(1), ibscbs(2)])
+    expect(rejs(v, 'R15')).toEqual([1115, 1115])
+    const t = await thrown(crt3(sale()))
+    expect([t.status, t.code]).toEqual([422, 'FISCAL_DOCUMENT_INVALID'])
+    expect(t.fields).toEqual([1, 2].map(n => ({ field: `det[${n}]/imposto/IBSCBS`, message: `[R15 · rej. 1115] ${NO_GROUP}` })))
+  })
+
+  it('a venda do Simples (CRT 1) da mesma data não acende a R15; o CRT 2 e o 4 não acendem a 1115 (são do R4)', async () => {
+    expect(of(await run('R15', sale()), 'R15')).toEqual([])
+    for (const crt of ['2', '4']) expect(rules(await run('R4', swap(sale(), '<CRT>1</CRT>', `<CRT>${crt}</CRT>`)))).toEqual(['R4'])
+  })
+
+  it('o item que TRAZ o grupo IBSCBS não acende (a camada confere o XML, não a intenção do builder)', async () => {
+    const xml = swap(crt3(sale()), '</imposto></det><det nItem="2">', '<IBSCBS><CST>000</CST><cClassTrib>000001</cClassTrib></IBSCBS></imposto></det><det nItem="2">')
+    expect(of(await run('R15', xml), 'R15')).toEqual([ibscbs(2)])
+  })
+
+  it('(d) a devolução de CRT 3: origem de 2026 passa limpa (Exceção 1); origem de 2027 em diante acende a 1115 em todo item', async () => {
+    expect(await run([], crt3(ret()), RETURN)).toEqual([])
+    const ref = refOf(ret())
+    expect(ref.slice(2, 6)).toBe('2611')
+    const all = (k: string): string => crt3(ret()).split(ref).join(k)
+    expect(await run('R15', all(keyOf(ref, '2701')), RETURN)).toEqual([ibscbs(1), ibscbs(2)])
+    expect(await run('R15', all(keyOf(ref, '2812')), RETURN)).toEqual([ibscbs(1), ibscbs(2)])
+    expect(await run([], all(keyOf(ref, '2612')), RETURN)).toEqual([])                                      // a fronteira: dezembro de 2026 fica fora
+    // um item de origem de 2027 e outro de 2026: a nota inteira é alcançada (nenhum item tem o grupo)
+    expect(await run('R15', crt3(ret()).replace(ref, keyOf(ref, '2701')), RETURN)).toEqual([ibscbs(1), ibscbs(2)])
+    // a mesma devolução, do Simples: a R15 não acende
+    expect(await run([], ret().split(ref).join(keyOf(ref, '2701')), RETURN)).toEqual([])
+  })
+
+  it('a chave de 2027 só no cabeçalho (NFref) também alcança a devolução de CRT 3; chave fora da forma não decide (é do R14)', async () => {
+    const ref = refOf(ret())
+    const header = swap(crt3(ret()), '</verProc>', `</verProc><NFref><refNFe>${keyOf(ref, '2701')}</refNFe></NFref>`)
+    expect(of(await run(['R14', 'R15'], header, RETURN), 'R15')).toEqual([ibscbs(1), ibscbs(2)])
+    const broken = await run('R14', crt3(ret()).split(ref).join(`${ref.slice(0, 2)}2701${'9'.repeat(30)}`), RETURN)   // 36 dígitos
+    expect([of(broken, 'R15'), rejs(broken, 'R14')]).toEqual([[], [236, 236]])
+  })
+})
+
+describe('NFE.E5.P6 — a nota do Simples de 2027 com o grupo passa nas 15 regras (o XSD é o do PL_010h)', () => {
   const SALE27: Layer1Context = { ...SALE, now: new Date('2027-01-15T10:20:00-03:00') }
   const s27 = sale2027()
   const xml27 = (): string => buildNfeXml(s27.input, s27.key).xml
@@ -588,7 +655,7 @@ describe('NFE.E5.P6 — a nota do Simples de 2027 com o grupo passa nas 14 regra
 })
 
 describe('a cerca do catálogo: toda regra tem prova neste arquivo', () => {
-  it('as 14 regras foram exercitadas pelos testes acima', () => {
+  it('as 15 regras foram exercitadas pelos testes acima', () => {
     // vale na corrida inteira do arquivo (com -t a cerca não tem o que conferir)
     expect([...emitted].sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)))).toEqual(LAYER1_RULES.map(r => r.id))
   })

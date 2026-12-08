@@ -412,10 +412,32 @@ function assertShape(input: NfeInput): void {
   if (bad.length) throw documentInvalid('A entrada do builder está malformada', bad)
 }
 
+/**
+ * A entrada com os campos que DECIDEM as travas e também são ESCRITOS presos na primeira leitura (gates do NFE.E7.P3): no cabeçalho, a
+ * finalidade, o tipo, o destino e o consumidor final; por item, o CFOP, o código de ICMS e a chave da nota de origem. O resto continua lido da
+ * entrada. Sem isto, um acessor que mudasse de valor entre a conferência e a escrita driblava a recusa da rej. 1115 e a da 694 (a camada 1
+ * pegava o XML, mas a trava é daqui): conferir e escrever leem a mesma coisa.
+ */
+function pinInput(source: NfeInput): NfeInput {
+  const items = source.items.map(it => {
+    const icms: unknown = it.icms, origin: unknown = it.origin
+    return Object.create(it, {
+      CFOP: { value: it.CFOP },
+      icms: { value: isObject(icms) ? Object.create(icms, { code: { value: icms.code } }) : icms },
+      origin: { value: isObject(origin) ? Object.create(origin, { accessKey: { value: origin.accessKey } }) : origin },
+    }) as NfeItemInput
+  })
+  return Object.create(source, {
+    finNFe: { value: source.finNFe }, tpNF: { value: source.tpNF }, idDest: { value: source.idDest }, indFinal: { value: source.indFinal },
+    items: { value: items },
+  }) as NfeInput
+}
+
 /** A `NFe` sem assinatura, com o `Id` do `infNFe` para o `signXml`. Recusa: `HttpError` 422 com a lista inteira. */
-export function buildNfeXml(input: NfeInput, accessKey: string): { xml: string; id: string } {
+export function buildNfeXml(source: NfeInput, accessKey: string): { xml: string; id: string } {
   assertAccessKey(accessKey)                                              // erro de quem chama, não recusa de nota
-  assertShape(input)
+  assertShape(source)
+  const input = pinInput(source)
   const w = new Writer()
   const key = {
     cUF: accessKey.slice(0, 2), yymm: accessKey.slice(2, 6), cnpj: accessKey.slice(6, 20), serie: String(Number(accessKey.slice(22, 25))),

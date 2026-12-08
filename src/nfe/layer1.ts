@@ -72,7 +72,7 @@ export const LAYER1_RULES: readonly Layer1Rule[] = Object.freeze([
   { id: 'R12', rf: ['RF-NFE-16'], rejections: [214], source: 'AI:4358', mocVersion: MOC, owner: OWNER, ntReview: NO_NT },
   { id: 'R13', rf: ['RF-NFE-56'], rejections: [871, 904, 865], source: 'AI:7884, 10283, 10355; D-NE48', mocVersion: MOC, owner: OWNER, ntReview: 'NT 2023.004 v1.20' },
   { id: 'R14', rf: ['RF-DEV-03'], rejections: [1010, 321, 236, 316], source: 'nt-2025-002-v1-53.txt:5232-5262; D-NE219; MOC Anexo I rej. 236, 316', mocVersion: MOC, owner: OWNER, ntReview: 'NT 2025.002 v1.53' },
-  { id: 'R15', rf: ['RF-CAL-10', 'RF-NFE-105'], rejections: [1115, 694], source: 'nt-2025-002-v1-53.txt:2743-2771 (UB12-10); AI:7169-7255 (NA01-20)', mocVersion: MOC, owner: OWNER, ntReview: 'NT 2025.002 v1.53' },
+  { id: 'R15', rf: ['RF-CAL-10', 'RF-NFE-105', 'RF-NFE-96'], rejections: [1115, 694, 591], source: 'nt-2025-002-v1-53.txt:2743-2771 (UB12-10); AI:7169-7255 (NA01-20); nt-2024-001-v1-20.txt:484-512 (N12a)', mocVersion: MOC, owner: OWNER, ntReview: 'NT 2025.002 v1.53' },
 ])
 
 const NFE_NS = 'http://www.portalfiscal.inf.br/nfe'
@@ -392,6 +392,8 @@ function checkRefKey(key: string | null, own: string, where: string, c: Collecto
   if (key === null) { c.missing('R14', where); return }
   if (!/^[0-9]{44}$/.test(key)) { c.add('R14', 236, where, 'Chave de acesso referenciada fora da forma (44 dígitos)'); return }
   if (mod11Ascii48(key.slice(0, 43)) !== Number(key[43])) c.add('R14', 236, where, 'Chave de acesso referenciada com dígito verificador inválido')
+  // gate do NFE.E7.P3: a R15 decide pelo ano e mês da chave referenciada — mês fora de 01 a 12 não é "antes de 2027", é chave inválida
+  if (!/^(0[1-9]|1[0-2])$/.test(key.slice(4, 6))) c.add('R14', null, where, 'Chave de acesso referenciada com mês fora de 01 a 12')
   if (key.slice(20, 22) !== '55') c.add('R14', null, where, 'Chave referenciada de modelo diferente de 55 — fora do 1º release (escolha nossa)')
   if (key === own) c.add('R14', 316, where, 'Chave de acesso referenciada igual à da própria nota')
 }
@@ -428,11 +430,11 @@ function rulesR13R14(doc: Doc, c: Collector): void {
   }
 }
 
-/** O CST do grupo de ICMS do item (`imposto/ICMS/<grupo>/CST`); `null` quando o item não tem o grupo ou o grupo é de CSOSN. */
-const icmsCstOf = (imposto: XmlNode | null): string | null => {
+/** O grupo de ICMS do item (`imposto/ICMS/<grupo>`: o primeiro elemento filho); `null` quando o item não o tem. */
+const icmsGroupOf = (imposto: XmlNode | null): XmlNode | null => {
   const icms = child(imposto, 'ICMS')
   if (!icms) return null
-  for (let i = 0; i < icms.childNodes.length; i++) if (isEl(icms.childNodes[i])) return val(icms.childNodes[i], 'CST')
+  for (let i = 0; i < icms.childNodes.length; i++) if (isEl(icms.childNodes[i])) return icms.childNodes[i]
   return null
 }
 
@@ -443,7 +445,11 @@ const icmsCstOf = (imposto: XmlNode | null): string | null => {
  *   devolução (`finNFe` 4) em que alguma chave referenciada (no item ou no cabeçalho) é de 2027 em diante — a devolução que só referencia nota
  *   anterior a 2027 fica fora (Exceção 1 da regra);
  * - rej. 694 (NA01-20, RF-NFE-105): `emit/CRT` 2 ou 3, nota de saída, interestadual, a consumidor final não contribuinte, e item sem
- *   `imposto/ICMSUFDest` — fora o item de CST 40 ou 41 e o de CFOP 6552, 6922 ou 6929 (as outras exceções da regra não são reconhecidas: recusa a mais).
+ *   `imposto/ICMSUFDest` — fora o item de CST 40 ou 41 e o de CFOP 6552, 6922 ou 6929 (as outras exceções da regra não são reconhecidas: recusa a mais);
+ * - rej. 591 (N12a, RF-NFE-96) e o dado do Simples (gate do passo): com o CRT 3 no perfil, o segundo olhar confere também o que o builder
+ *   recusa nesse regime — `emit/CRT` 2 ou 3 com CSOSN no grupo de ICMS do item; `emit/CRT` 3 com `prod/cAtivSN` ou `IBSCBS/gTribSN`
+ *   (escolha nossa, sem número: o 1º release não escreve dado do Simples em nota do regime normal). O inverso (CST com CRT 1 ou 4,
+ *   rej. 590) não é conferido aqui — já não era antes do passo.
  */
 function rulesR15(doc: Doc, c: Collector): void {
   const ide = doc.ide
@@ -463,9 +469,20 @@ function rulesR15(doc: Doc, c: Collector): void {
     doc.dets.forEach((d, i) => {
       const imposto = child(d, 'imposto')
       if (child(imposto, 'ICMSUFDest')) return
-      const cfop = val(child(d, 'prod'), 'CFOP'), cst = icmsCstOf(imposto)
+      const cfop = val(child(d, 'prod'), 'CFOP'), cst = val(icmsGroupOf(imposto), 'CST')
       if ((cfop !== null && LAYER1_UF_DEST_EXEMPT_CFOP.includes(cfop)) || (cst !== null && LAYER1_UF_DEST_EXEMPT_CST.includes(cst))) return
       c.add('R15', 694, `det[${i + 1}]/imposto/ICMSUFDest`, 'Interestadual a consumidor final não contribuinte: item sem o ICMSUFDest')
+    })
+  }
+  if (crt === '2' || crt === '3') {
+    doc.dets.forEach((d, i) => {
+      if (child(icmsGroupOf(child(d, 'imposto')), 'CSOSN')) c.add('R15', 591, `det[${i + 1}]/imposto/ICMS`, 'Emitente do regime normal (CRT 2 ou 3): item com CSOSN no grupo de ICMS')
+    })
+  }
+  if (crt === '3') {
+    doc.dets.forEach((d, i) => {
+      if (child(child(d, 'prod'), 'cAtivSN')) c.add('R15', null, `det[${i + 1}]/prod/cAtivSN`, 'Emitente do regime normal (CRT 3): atividade do Simples no item — fora do 1º release')
+      if (child(child(child(d, 'imposto'), 'IBSCBS'), 'gTribSN')) c.add('R15', null, `det[${i + 1}]/imposto/IBSCBS/gTribSN`, 'Emitente do regime normal (CRT 3): tributação do Simples no grupo de IBS/CBS — fora do 1º release')
     })
   }
 }

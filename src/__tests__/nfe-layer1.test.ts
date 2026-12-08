@@ -15,7 +15,7 @@ import {
   validateCandidate, type Layer1Context, type Layer1Violation,
 } from '../nfe/layer1'
 import { buildNfeXml, IBSCBS_REGULAR_FROM, IBSCBS_REGULAR_ORIGIN_FROM, ICMS_UF_DEST_EXEMPT_CFOP, ICMS_UF_DEST_EXEMPT_CST } from '../nfe/nfe-builder'
-import { returnKey, returnSaleInput, sale2027, SETES_CNPJ, saleInput, saleItem, saleKey } from './nfe-fixtures'
+import { crt3Return, returnKey, returnOriginKey, returnSaleInput, sale2027, SETES_CNPJ, saleInput, saleItem, saleKey } from './nfe-fixtures'
 
 jest.setTimeout(120_000)
 
@@ -590,53 +590,94 @@ describe('escapes achados pelo gate adversarial (sondas permanentes)', () => {
   })
 })
 
-describe('NFE.E7.P3 — R15: o que o fisco pede do regime normal e a nfe-api ainda não escreve (rej. 1115 e 694)', () => {
+describe('NFE.E7.P3 — R15: o que o fisco pede do regime normal e a nfe-api ainda não escreve (rej. 1115, 694 e 591)', () => {
   const crt3 = (xml: string): string => swap(xml, '<CRT>1</CRT>', '<CRT>3</CRT>')
+  const RF15 = ['RF-CAL-10', 'RF-NFE-105', 'RF-NFE-96']
   const NO_GROUP = 'Emitente do regime normal (CRT 3): item sem o grupo de IBS/CBS'
-  const ibscbs = (n: number) => ({ rule: 'R15', rf: ['RF-CAL-10', 'RF-NFE-105'], rejection: 1115, field: `det[${n}]/imposto/IBSCBS`, message: NO_GROUP })
+  const ibscbs = (n: number) => ({ rule: 'R15', rf: RF15, rejection: 1115, field: `det[${n}]/imposto/IBSCBS`, message: NO_GROUP })
+  const csosn = (n: number) => ({ rule: 'R15', rf: RF15, rejection: 591, field: `det[${n}]/imposto/ICMS`, message: 'Emitente do regime normal (CRT 2 ou 3): item com CSOSN no grupo de ICMS' })
   const refOf = (xml: string): string => /<chaveAcesso>(\d{44})<\/chaveAcesso>/.exec(xml)![1]
   /** A mesma chave com outro `AAMM` e o DV refeito (a chave segue bem formada: o R14 não acende). */
   const keyOf = (key: string, aamm: string): string => { const body = key.slice(0, 2) + aamm + key.slice(6, 43); return body + mod11Ascii48(body) }
+  /** A devolução de CRT 3 que o BUILDER monta (ICMS por CST; origem de 11/2026) e o relógio dela — a única nota de CRT 3 que o passo deixa transmitir (S5). */
+  const ret3 = (date = '2026-11-25'): string => { const s = crt3Return(date, returnOriginKey()); return buildNfeXml(s.input, s.key).xml }
+  const at = (date: string): Layer1Context => ({ ...RETURN, now: new Date(`${date}T09:05:00-03:00`) })
 
-  it('(b) a venda de 24/11/2026 com o CRT trocado para 3: 1115 nos dois itens, só a R15 — o R4 não acende', async () => {
+  it('(b) a venda de 24/11/2026 com o CRT trocado para 3: 1115 nos dois itens, só a R15 — o R4 não acende; os grupos de CSOSN dela acendem a 591', async () => {
     const v = await run('R15', crt3(sale()))
-    expect(v).toEqual([ibscbs(1), ibscbs(2)])
-    expect(rejs(v, 'R15')).toEqual([1115, 1115])
+    expect(v).toEqual([ibscbs(1), ibscbs(2), csosn(1), csosn(2)])
+    expect(rejs(v, 'R15')).toEqual([591, 591, 1115, 1115])
     const t = await thrown(crt3(sale()))
     expect([t.status, t.code]).toEqual([422, 'FISCAL_DOCUMENT_INVALID'])
-    expect(t.fields).toEqual([1, 2].map(n => ({ field: `det[${n}]/imposto/IBSCBS`, message: `[R15 · rej. 1115] ${NO_GROUP}` })))
+    expect(t.fields.slice(0, 2)).toEqual([1, 2].map(n => ({ field: `det[${n}]/imposto/IBSCBS`, message: `[R15 · rej. 1115] ${NO_GROUP}` })))
   })
 
-  it('a venda do Simples (CRT 1) da mesma data não acende a R15; o CRT 2 e o 4 não acendem a 1115 (são do R4)', async () => {
+  it('a venda do Simples (CRT 1) da mesma data não acende a R15; o CRT 4 é só do R4; o CRT 2 é do R4 e, com CSOSN, também da 591 — nenhum dos dois acende a 1115', async () => {
     expect(of(await run('R15', sale()), 'R15')).toEqual([])
-    for (const crt of ['2', '4']) expect(rules(await run('R4', swap(sale(), '<CRT>1</CRT>', `<CRT>${crt}</CRT>`)))).toEqual(['R4'])
+    expect(rules(await run('R4', swap(sale(), '<CRT>1</CRT>', '<CRT>4</CRT>')))).toEqual(['R4'])
+    const v2 = await run(['R4', 'R15'], swap(sale(), '<CRT>1</CRT>', '<CRT>2</CRT>'))
+    expect([rules(v2), of(v2, 'R15')]).toEqual([['R15', 'R4'], [csosn(1), csosn(2)]])
   })
 
-  it('o item que TRAZ o grupo IBSCBS não acende (a camada confere o XML, não a intenção do builder)', async () => {
+  it('o item que TRAZ o grupo IBSCBS não acende a 1115 (a camada confere o XML, não a intenção do builder)', async () => {
     const xml = swap(crt3(sale()), '</imposto></det><det nItem="2">', '<IBSCBS><CST>000</CST><cClassTrib>000001</cClassTrib></IBSCBS></imposto></det><det nItem="2">')
-    expect(of(await run('R15', xml), 'R15')).toEqual([ibscbs(2)])
+    expect(of(await run('R15', xml), 'R15').filter(x => x.rejection === 1115)).toEqual([ibscbs(2)])
   })
 
-  it('(d) a devolução de CRT 3: origem de 2026 passa limpa (Exceção 1); origem de 2027 em diante acende a 1115 em todo item', async () => {
-    expect(await run([], crt3(ret()), RETURN)).toEqual([])
-    const ref = refOf(ret())
+  it('(d) a devolução de CRT 3 do builder: origem de 2026 passa limpa, em 2026 e em 2027 (Exceção 1); origem de 2027 em diante acende a 1115 em todo item', async () => {
+    for (const date of ['2026-11-25', '2027-01-15']) expect([date, await run([], ret3(date), at(date))]).toEqual([date, []])
+    const ref = refOf(ret3())
     expect(ref.slice(2, 6)).toBe('2611')
-    const all = (k: string): string => crt3(ret()).split(ref).join(k)
+    const all = (k: string): string => ret3().split(ref).join(k)
     expect(await run('R15', all(keyOf(ref, '2701')), RETURN)).toEqual([ibscbs(1), ibscbs(2)])
     expect(await run('R15', all(keyOf(ref, '2812')), RETURN)).toEqual([ibscbs(1), ibscbs(2)])
     expect(await run([], all(keyOf(ref, '2612')), RETURN)).toEqual([])                                      // a fronteira: dezembro de 2026 fica fora
     // um item de origem de 2027 e outro de 2026: a nota inteira é alcançada (nenhum item tem o grupo)
-    expect(await run('R15', crt3(ret()).replace(ref, keyOf(ref, '2701')), RETURN)).toEqual([ibscbs(1), ibscbs(2)])
-    // a mesma devolução, do Simples: a R15 não acende
+    expect(await run('R15', ret3().replace(ref, keyOf(ref, '2701')), RETURN)).toEqual([ibscbs(1), ibscbs(2)])
+    // a mesma troca na devolução do Simples (CRT 1): a R15 não acende
     expect(await run([], ret().split(ref).join(keyOf(ref, '2701')), RETURN)).toEqual([])
   })
 
   it('a chave de 2027 só no cabeçalho (NFref) também alcança a devolução de CRT 3; chave fora da forma não decide (é do R14)', async () => {
-    const ref = refOf(ret())
-    const header = swap(crt3(ret()), '</verProc>', `</verProc><NFref><refNFe>${keyOf(ref, '2701')}</refNFe></NFref>`)
+    const ref = refOf(ret3())
+    const header = swap(ret3(), '</verProc>', `</verProc><NFref><refNFe>${keyOf(ref, '2701')}</refNFe></NFref>`)
     expect(of(await run(['R14', 'R15'], header, RETURN), 'R15')).toEqual([ibscbs(1), ibscbs(2)])
-    const broken = await run('R14', crt3(ret()).split(ref).join(`${ref.slice(0, 2)}2701${'9'.repeat(30)}`), RETURN)   // 36 dígitos
+    const broken = await run('R14', ret3().split(ref).join(`${ref.slice(0, 2)}2701${'9'.repeat(30)}`), RETURN)   // 36 dígitos
     expect([of(broken, 'R15'), rejs(broken, 'R14')]).toEqual([[], [236, 236]])
+  })
+
+  it('gate (M1): com o CRT 3 no perfil, o XML de CSOSN com o CRT trocado não passa limpo — 591 em cada item; o dado do Simples de 2027 também é violação', async () => {
+    // a devolução do Simples (CSOSN 101) com o CRT trocado: antes do passo o R4 a barrava; agora é a 591
+    expect(await run('R15', crt3(ret()), RETURN)).toEqual([csosn(1), csosn(2)])
+    // a venda do Simples de 2027 (cAtivSN e IBSCBS com gTribSN) com o CRT trocado: o grupo do Simples não vale como o do regime regular
+    const s27 = sale2027()
+    const x27 = buildNfeXml(s27.input, s27.key).xml
+    const SALE27: Layer1Context = { ...SALE, now: new Date('2027-01-15T10:20:00-03:00') }
+    expect(await run([], x27, SALE27)).toEqual([])
+    const v = await run('R15', crt3(x27), SALE27)
+    expect(rules(v)).toEqual(['R15'])
+    expect(v.map(x => [x.rejection, x.field])).toEqual([
+      [591, 'det[1]/imposto/ICMS'], [591, 'det[2]/imposto/ICMS'],
+      [null, 'det[1]/prod/cAtivSN'], [null, 'det[1]/imposto/IBSCBS/gTribSN'], [null, 'det[2]/prod/cAtivSN'], [null, 'det[2]/imposto/IBSCBS/gTribSN'],
+    ])
+    // o CRT 2 (que o R4 tira do perfil) leva a 591, não o dado do Simples (a NT 2026.005 o admite no CRT 2)
+    const v2 = await run(['R4', 'R15'], swap(x27, '<CRT>1</CRT>', '<CRT>2</CRT>'), SALE27)
+    expect([rules(v2), rejs(v2, 'R15')]).toEqual([['R15', 'R4'], [591, 591]])
+    // a devolução de CRT 3 do builder (ICMS por CST) não tem nada disso
+    expect(of(await run([], ret3(), RETURN), 'R15')).toEqual([])
+  })
+
+  it('gate (L6): chave referenciada com mês fora de 01 a 12 (DV refeito) é violação do R14 — não é lida como "antes de 2027"', async () => {
+    const ref = refOf(ret3())
+    const MONTH = 'Chave de acesso referenciada com mês fora de 01 a 12'
+    for (const aamm of ['2700', '2613', '2699']) {
+      const v = await run('R14', ret3().split(ref).join(keyOf(ref, aamm)), RETURN)
+      expect([aamm, v.map(x => [x.rule, x.rejection, x.message])]).toEqual([aamm, [['R14', null, MONTH], ['R14', null, MONTH]]])
+    }
+    // a regra é do R14, de toda devolução: no Simples também
+    expect(rules(await run('R14', ret().split(ref).join(keyOf(ref, '2613')), RETURN))).toEqual(['R14'])
+    // janeiro e dezembro seguem válidos
+    for (const aamm of ['2601', '2612']) expect(await run([], ret3().split(ref).join(keyOf(ref, aamm)), RETURN)).toEqual([])
   })
 })
 

@@ -22,6 +22,7 @@ const UF_DEST = (id: number): string => `det[${id}].icmsUfDest: Interestadual a 
 const NT07 = { pis: { CST: '07' }, cofins: { CST: '07' } }
 const ORIGIN_2026 = saleKey()                                              // AAMM 2611
 const ORIGIN_2027 = saleKey({ emissionDate: '2027-01-10' })                // AAMM 2701
+const ORIGIN_2612 = saleKey({ emissionDate: '2026-12-10' })                // AAMM 2612 — a última origem que fica fora da regra
 
 describe('NFE.E7.P3 — a venda de CRT 3 anterior a 01/07/2026 monta inteira (PCG-009)', () => {
   const sale = crt3Sale('2026-06-15')
@@ -129,6 +130,11 @@ describe('NFE.E7.P3 — a devolução de CRT 3 (S5): de nota anterior a 2027 sai
     expect(fieldsOf(crt3Return('2027-02-15', ORIGIN_2027))).toEqual([NO_GROUP])
   })
 
+  it('gate (A4): a fronteira da chave de origem no builder — 12/2026 monta; 01/2027 é recusada', () => {
+    expect([ORIGIN_2612.slice(2, 6), fieldsOf(crt3Return('2027-02-15', ORIGIN_2612))]).toEqual(['2612', []])
+    expect(fieldsOf(crt3Return('2027-02-15', ORIGIN_2027))).toEqual([NO_GROUP])
+  })
+
   it('basta UM item referenciar nota de 2027 para a devolução ser recusada; a linha sai uma vez', () => {
     const s = crt3Return('2027-02-15', ORIGIN_2026)
     s.input.items = [s.input.items[0], { ...s.input.items[1], origin: { accessKey: ORIGIN_2027, numbered: s.input.items[1].origin!.numbered } }]
@@ -196,6 +202,59 @@ describe('NFE.E7.P3 — a operação que pede o ICMSUFDest é recusada por item 
     expect(fieldsOf({ input, key: saleKey() })).toEqual([])
   })
 
+  it('gate (L7): o CRT 2 na mesma operação sai com a linha do regime e a do ICMSUFDest de cada item (a lista inteira)', () => {
+    const s = crt3Sale('2026-06-15', interstate, [crt3Item(0, { CFOP: '6108' }), crt3Item(1, { CFOP: '6108' })])
+    s.input.emit = { ...s.input.emit, CRT: '2' }
+    expect(fieldsOf(s)).toEqual(['emit.CRT: Regime 2 — fora-do-primeiro-release', UF_DEST(10), UF_DEST(30)])
+  })
+
+  it('gates (L1/A1): o que decide as duas recusas é lido UMA vez — com um acessor que muda de valor, ou o builder recusa, ou a nota montada não tem o que a camada 1 recusaria', async () => {
+    /** Cópia do objeto com um campo que devolve `first` nas `k` primeiras leituras e `later` depois. */
+    const flipping = <T extends object>(o: T, name: keyof T, first: unknown, later: unknown, k: number): T => {
+      let reads = 0
+      const copy = { ...o }
+      Object.defineProperty(copy, name, { enumerable: true, get: () => (reads++ < k ? first : later) })
+      return copy
+    }
+    const CTX: Layer1Context = { environment: 'H', emitterUf: 'PR', emitterCnpj: SETES_CNPJ, authorizerUf: 'PR', now: new Date('2026-06-15T12:00:00-03:00'), erpTotalCents: 20000, csrtRequired: true }
+    const dirty: string[] = []
+    let builtCount = 0, refusedCount = 0
+    /** Monta; se montou, a R15 da camada 1 sobre o XML tem de estar calada (o que foi conferido é o que foi escrito). */
+    const check = async (label: string, s: { input: NfeInput; key: string }): Promise<void> => {
+      let xml: string
+      try { xml = buildNfeXml(s.input, s.key).xml } catch (e: any) { expect([label, e.statusCode]).toEqual([label, 422]); refusedCount++; return }
+      builtCount++
+      const r15 = (await validateCandidate(xml, CTX)).filter(v => v.rule === 'R15').map(v => `${v.rejection} ${v.field}`)
+      if (r15.length) dirty.push(`${label}: ${r15.join(', ')}`)
+    }
+    const items6108 = (): NfeItemInput[] => [crt3Item(0, { CFOP: '6108' }), crt3Item(1, { CFOP: '6108' })]
+    for (let k = 0; k <= 10; k++) {
+      // a chave da nota de origem: 12/2026 ↔ 01/2027 (rej. 1115 na devolução)
+      for (const [a, b] of [[ORIGIN_2612, ORIGIN_2027], [ORIGIN_2027, ORIGIN_2612]]) {
+        const s = crt3Return('2027-02-15', ORIGIN_2612)
+        s.input.items = s.input.items.map(it => ({ ...it, origin: flipping(it.origin!, 'accessKey', a, b, k) }))
+        await check(`origem ${a.slice(2, 6)}→${b.slice(2, 6)} k=${k}`, s)
+      }
+      // o CFOP do item: isento (6922) ↔ não isento (6108) (rej. 694)
+      for (const [a, b] of [['6922', '6108'], ['6108', '6922']]) {
+        await check(`CFOP ${a}→${b} k=${k}`, crt3Sale('2026-06-15', interstate, items6108().map(it => flipping(it, 'CFOP', a, b, k))))
+      }
+      // o cabeçalho que faz a condição da 694
+      for (const [name, a, b] of [['tpNF', '0', '1'], ['tpNF', '1', '0'], ['idDest', '1', '2'], ['idDest', '2', '1'], ['indFinal', '0', '1'], ['indFinal', '1', '0']] as const) {
+        const s = crt3Sale('2026-06-15', interstate, items6108())
+        await check(`${name} ${a}→${b} k=${k}`, { input: flipping(s.input, name, a, b, k), key: s.key })
+      }
+      // a finalidade, que escolhe entre a regra da venda e a da devolução (rej. 1115)
+      for (const [a, b] of [['1', '4'], ['4', '1']]) {
+        const s = crt3Sale('2026-11-24')
+        await check(`finNFe ${a}→${b} k=${k}`, { input: flipping(s.input, 'finNFe', a, b, k), key: s.key })
+      }
+    }
+    expect(dirty).toEqual([])
+    // a sonda não passa vazia: houve nota montada (lida do lado bom) e nota recusada (lida do lado ruim)
+    expect([builtCount > 0, refusedCount > 0]).toEqual([true, true])
+  })
+
   it('a venda de CRT 3 recusada pelo grupo de IBS/CBS também mostra o que pede o ICMSUFDest: a lista vem inteira', () => {
     expect(fieldsOf(crt3Sale('2026-11-24', interstate, [crt3Item(0, { CFOP: '6108' }), crt3Item(1, { CFOP: '6922' })]))).toEqual([NO_GROUP, UF_DEST(10)])
   })
@@ -213,8 +272,9 @@ describe('NFE.E7.P3 — a camada 1 sobre a nota de CRT 3 (R4 aceita o regime; R1
   const toNonContributor = (xml: string): string => swap(swap(swap(xml, '<idDest>1</idDest>', '<idDest>2</idDest>'), '<indFinal>0</indFinal>', '<indFinal>1</indFinal>'), '<indIEDest>1</indIEDest>', '<indIEDest>9</indIEDest>')
   const of = (v: Layer1Violation[], rule: string): Layer1Violation[] => v.filter(x => x.rule === rule)
   const NO_UF_DEST = 'Interestadual a consumidor final não contribuinte: item sem o ICMSUFDest'
-  const ufDest = (n: number) => ({ rule: 'R15', rf: ['RF-CAL-10', 'RF-NFE-105'], rejection: 694, field: `det[${n}]/imposto/ICMSUFDest`, message: NO_UF_DEST })
-  const ibscbs = (n: number) => ({ rule: 'R15', rf: ['RF-CAL-10', 'RF-NFE-105'], rejection: 1115, field: `det[${n}]/imposto/IBSCBS`, message: 'Emitente do regime normal (CRT 3): item sem o grupo de IBS/CBS' })
+  const RF15 = ['RF-CAL-10', 'RF-NFE-105', 'RF-NFE-96']
+  const ufDest = (n: number) => ({ rule: 'R15', rf: RF15, rejection: 694, field: `det[${n}]/imposto/ICMSUFDest`, message: NO_UF_DEST })
+  const ibscbs = (n: number) => ({ rule: 'R15', rf: RF15, rejection: 1115, field: `det[${n}]/imposto/IBSCBS`, message: 'Emitente do regime normal (CRT 3): item sem o grupo de IBS/CBS' })
 
   it('(a) a venda de CRT 3 de 15/06/2026 do builder passa nas 15 regras, e assertLayer1 não lança', async () => {
     expect(await validateCandidate(june(), JUNE)).toEqual([])
@@ -227,6 +287,14 @@ describe('NFE.E7.P3 — a camada 1 sobre a nota de CRT 3 (R4 aceita o regime; R1
     expect(await at('2026-06-30')).toEqual([])
     expect(of(await at('2026-07-01'), 'R15')).toEqual([ibscbs(1), ibscbs(2)])
     expect(of(await at('2026-12-31'), 'R15')).toEqual([ibscbs(1), ibscbs(2)])
+  })
+
+  it('gate (A4): a devolução de CRT 3 que o builder monta (S5) passa nas 15 regras — em 2026 e em 2027, com origem de 11 e de 12/2026', async () => {
+    for (const [date, origin] of [['2026-11-24', ORIGIN_2026], ['2027-01-15', ORIGIN_2026], ['2027-01-15', ORIGIN_2612]] as const) {
+      const s = crt3Return(date, origin)
+      const v = await validateCandidate(buildNfeXml(s.input, s.key).xml, { ...JUNE, now: new Date(`${date}T09:05:00-03:00`), erpTotalCents: 250000 })
+      expect([date, origin.slice(2, 6), v]).toEqual([date, origin.slice(2, 6), []])
+    }
   })
 
   it('(c) a nota de junho como interestadual a consumidor final não contribuinte: 694 por item, nenhuma 1115', async () => {
@@ -277,6 +345,7 @@ describe('NFE.E7.P3 — a camada 1 sobre a nota de CRT 3 (R4 aceita o regime; R1
     const v = of(await validateCandidate(xml, { ...JUNE, now: new Date('2026-11-24T10:20:00-03:00'), erpTotalCents: 400000 }), 'R15')
     expect(v.map(x => [x.rejection, x.field])).toEqual([
       [1115, 'det[1]/imposto/IBSCBS'], [1115, 'det[2]/imposto/IBSCBS'], [694, 'det[1]/imposto/ICMSUFDest'], [694, 'det[2]/imposto/ICMSUFDest'],
+      [591, 'det[1]/imposto/ICMS'], [591, 'det[2]/imposto/ICMS'],                             // a venda é a do Simples (CSOSN) com o CRT trocado
     ])
   })
 })

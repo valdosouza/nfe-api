@@ -154,7 +154,7 @@ describe('NFE.E7.P3.T1 — as recusas antes do fisco, com o campo e o motivo lit
     expect(fieldsOf(note(row('01', '100.00', '1.65', 'abc'), NT07))).toEqual(['det[10].pis.value: Valor inválido (nao-decimal: esperado dígitos com ponto decimal)'])
   })
 
-  it('CST 04 a 09: a base e a alíquota registradas são ignoradas (S1); valor maior que zero ou ilegível é recusado, nunca some calado', () => {
+  it('CST 04 a 09: a base e a alíquota registradas são ignoradas (S1); valor diferente de zero ou ilegível é recusado, nunca some calado', () => {
     for (const cst of ['04', '05', '06', '07', '08', '09']) {
       expect(group('PIS', row(cst, '100.00', '1.65', '0.00'))).toEqual({ xml: `<PIS><PISNT><CST>${cst}</CST></PISNT></PIS>`, cents: 0, fields: [] })
       expect(group('COFINS', row(cst, '100.00', '7.60', null)).xml).toBe(`<COFINS><COFINSNT><CST>${cst}</CST></COFINSNT></COFINS>`)
@@ -162,6 +162,33 @@ describe('NFE.E7.P3.T1 — as recusas antes do fisco, com o campo e o motivo lit
       expect(group('PIS', row(cst, '0.00', '0.00', '0.01')).fields).toEqual([`det[10].pis.value: CST ${cst} não leva valor de PIS (grupo PISNT)`])
       expect(group('PIS', row(cst, null, null, 'abc')).fields).toEqual([`det[10].pis.value: CST ${cst} não leva valor de PIS (grupo PISNT)`])
     }
+  })
+
+  it('gates (L3/A2): CST 04 a 09 com valor NEGATIVO também é recusado — só o ausente e o zero legível passam', () => {
+    for (const value of ['-1.00', '-0.01', '-1']) {
+      expect(group('PIS', row('07', '0.00', '0.00', value)).fields).toEqual(['det[10].pis.value: CST 07 não leva valor de PIS (grupo PISNT)'])
+      expect(fieldsOf(note(NT07, row('06', '100.00', '7.60', value)))).toEqual(['det[10].cofins.value: CST 06 não leva valor de COFINS (grupo COFINSNT)'])
+    }
+    for (const value of ['-0.00', '0', '0.000000', '', null]) expect([value, group('PIS', row('07', '0.00', '0.00', value)).fields]).toEqual([value, []])
+  })
+
+  it('gates (L5): a recusa do "por quantidade" não esconde os outros campos do grupo — a lista sai inteira, uma linha por campo', () => {
+    expect(fieldsOf(note(row('01', '0', null, '1.65'), NT07))).toEqual(['det[10].pis.value: PIS por quantidade — fora-do-primeiro-release', 'det[10].pis.pAliq: Campo obrigatório vazio'])
+    expect(fieldsOf(note(row('99', '0.00', 'abc', '5.00'), NT07))).toEqual([
+      'det[10].pis.value: PIS por quantidade — fora-do-primeiro-release', 'det[10].pis.pAliq: Valor inválido (nao-decimal: esperado dígitos com ponto decimal)',
+    ])
+    const out = group('PIS', row('01', '0', null, '1.65'))
+    expect([out.xml, out.cents, out.fields.length]).toEqual(['', 0, 2])
+  })
+
+  it('gates (L2): um objeto hostil no lugar do CST é recusado pelo campo, nunca vira erro sem tipo', () => {
+    const hostile = [{ toString() { throw new Error('boom') } }, Object.create(null), Symbol('cst'), 7, ['0', '1'], true]
+    for (const cst of hostile) {
+      const out = group('PIS', { CST: cst as any, vBC: '100.00', pAliq: '1.65', value: '1.65' })
+      expect(out).toEqual({ xml: '', cents: 0, fields: ['det[10].pis.CST: CST fora da forma (texto de dois dígitos)'] })
+    }
+    // texto fora da tabela segue com a mensagem de sempre, cortada em dois caracteres
+    expect(group('PIS', row('1000', '0.00', '0.00', '0.00')).fields).toEqual(['det[10].pis.CST: CST 10 — fora-do-primeiro-release'])
   })
 
   it('por quantidade: valor com base zero — no Outr a base ausente conta como zero; no Aliq a base ausente é campo vazio', () => {

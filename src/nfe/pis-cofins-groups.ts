@@ -48,20 +48,17 @@ export interface NfePisCofinsInput {
   CST: string | null
   /**
    * Base, alíquota e valor. Nos CST 01 e 02 (`…Aliq`) os três são obrigatórios; nos 49 a 99 (`…Outr`) ausente = zero; nos 04 a 09 (`…NT`)
-   * não vão ao XML (a base registrada é normal; valor maior que zero é recusa).
+   * não vão ao XML (a base registrada é normal; valor diferente de zero é recusa).
    */
   vBC?: string | null; pAliq?: string | null; value?: string | null
 }
 
-/** Valor registrado maior que zero; ilegível conta como "tem valor" (é recusado, nunca some calado). */
-const positive = (text: unknown): boolean => {
-  if (text === null || text === undefined || text === '') return false
-  try { return parseDecimal(text).units > 0n } catch (e) { if (e instanceof FormatError) return true; throw e }
-}
 /** Legível e maior que zero / legível e zero: o ilegível não é nenhum dos dois (o campo o recusa ao ser escrito). */
 const sign = (text: unknown): 'positive' | 'zero' | 'other' => {
   try { const d = parseDecimal(text); return d.units > 0n ? 'positive' : d.units === 0n ? 'zero' : 'other' } catch (e) { if (e instanceof FormatError) return 'other'; throw e }
 }
+/** Valor registrado diferente de zero; o negativo e o ilegível contam como "tem valor" (são recusados, nunca somem calados). */
+const hasValue = (text: unknown): boolean => text !== null && text !== undefined && text !== '' && sign(text) !== 'zero'
 
 const NOTHING = { xml: '', cents: 0 } as const
 
@@ -75,22 +72,25 @@ export function pisCofinsGroupXml(sink: IcmsRefusalSink, path: string, kind: Pis
   const cst = v.CST                                                          // cada campo lido UMA vez: conferir e escrever leem a mesma coisa
   if (cst === null || cst === undefined || cst === '') { sink.fail(`${path}.CST`, 'Campo obrigatório vazio'); return NOTHING }
   const line = pisCofinsLineOf(cst)
-  if (!line) { sink.fail(`${path}.CST`, `CST ${String(cst).slice(0, 2)} — ${OUT_OF_FIRST_RELEASE}`); return NOTHING }
+  // o texto do CST só entra na mensagem quando É texto (um objeto hostil no lugar dele não pode virar erro sem tipo)
+  if (!line) { sink.fail(`${path}.CST`, typeof cst === 'string' ? `CST ${cst.slice(0, 2)} — ${OUT_OF_FIRST_RELEASE}` : 'CST fora da forma (texto de dois dígitos)'); return NOTHING }
   if (line.values === 'refused') { sink.fail(`${path}.CST`, `CST ${cst} (por quantidade) — ${OUT_OF_FIRST_RELEASE}`); return NOTHING }
   const group = `${kind}${line.form}`
   if (line.values === 'none') {
-    if (positive(v.value)) { sink.fail(`${path}.value`, `CST ${cst} não leva valor de ${kind} (grupo ${group})`); return NOTHING }
+    if (hasValue(v.value)) { sink.fail(`${path}.value`, `CST ${cst} não leva valor de ${kind} (grupo ${group})`); return NOTHING }
     return { xml: xmlGroup(kind, xmlGroup(group, xmlElement('CST', cst))), cents: 0 }
   }
   const absentIsZero = line.values === 'zeroIfAbsent'
   const base = absentIsZero ? v.vBC ?? '0' : v.vBC, rate = absentIsZero ? v.pAliq ?? '0' : v.pAliq, value = absentIsZero ? v.value ?? '0' : v.value
   // Valor com base zero = o cálculo por quantidade do faturamento (base zero, alíquota = valor por unidade): nenhum grupo daqui o leva.
-  if (sign(value) === 'positive' && sign(base) === 'zero') { sink.fail(`${path}.value`, `${kind} por quantidade — ${OUT_OF_FIRST_RELEASE}`); return NOTHING }
+  // A recusa não encerra a conferência: os outros campos do grupo são conferidos do mesmo jeito — a lista sai inteira.
+  const byQuantity = sign(value) === 'positive' && sign(base) === 'zero'
+  if (byQuantity) sink.fail(`${path}.value`, `${kind} por quantidade — ${OUT_OF_FIRST_RELEASE}`)
   let cents = 0
   const fields = [
     sink.try(`${path}.vBC`, () => xmlElement('vBC', dec1302(toCents(base)))),
     sink.try(`${path}.pAliq`, () => xmlElement(`p${kind}`, dec0302a04(rate))),
-    sink.try(`${path}.value`, () => { cents = toCents(value); return xmlElement(`v${kind}`, dec1302(cents)) }),
+    byQuantity ? '' : sink.try(`${path}.value`, () => { cents = toCents(value); return xmlElement(`v${kind}`, dec1302(cents)) }),
   ]
   if (fields.includes('')) return NOTHING                                   // campo recusado: nunca XML incompleto
   return { xml: xmlGroup(kind, xmlGroup(group, xmlElement('CST', cst) + fields.join(''))), cents }

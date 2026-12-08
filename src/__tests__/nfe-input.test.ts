@@ -115,6 +115,9 @@ describe('ponte fatos → entrada: violações, TODAS de uma vez', () => {
       item(30, { ...second, cofins: line({ cst: '99', baseValue: '0.00', qtAliqValue: '0.5000' }) }),
     ] }))).toEqual(['det[10].pis: PIS por quantidade — fora-do-primeiro-release', 'det[30].cofins: COFINS por quantidade — fora-do-primeiro-release'])
     expect(violations(sources({ items: [item(10, { pis: line({ qtSaleQtty: 'abc' }) }), item(30, second)] }))).toEqual(['det[10].pis: PIS por quantidade — fora-do-primeiro-release'])
+    // gates (L3): quantidade ou valor por unidade NEGATIVOS também contam (não é zero: não some calado)
+    expect(violations(sources({ items: [item(10, { pis: line({ qtSaleQtty: '-10.0000' }), cofins: line({ qtAliqValue: '-0.5000' }) }), item(30, second)] })))
+      .toEqual(['det[10].pis: PIS por quantidade — fora-do-primeiro-release', 'det[10].cofins: COFINS por quantidade — fora-do-primeiro-release'])
     const input = nfeInputFromFacts(sources({ items: [item(10, { pis: line({ qtSaleQtty: '0.0000', qtAliqValue: '0.0000' }), cofins: line({ aliqValue: '7.60', tagValue: '228.00' }) }), item(30, second)] }))
     expect([input.items[0].pis, input.items[0].cofins]).toEqual([{ CST: '01', vBC: '3000.00', pAliq: '1.65', value: '49.50' }, { CST: '01', vBC: '3000.00', pAliq: '7.60', value: '228.00' }])
     expect(input.items[1].pis).toEqual({ CST: '07', vBC: '0.00', pAliq: '0.00', value: '0.00' })

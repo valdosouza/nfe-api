@@ -87,10 +87,15 @@ const positive = (text: string | null | undefined): boolean => {
   try { return text != null && text !== '' && parseDecimal(text).units > 0n } catch { return true }      // ilegível conta como "tem valor": recusa
 }
 
+/** Presente e diferente de zero: o negativo e o ilegível contam como "tem valor" (são recusados, nunca somem calados). */
+const nonZero = (text: string | null | undefined): boolean => {
+  try { return text != null && text !== '' && parseDecimal(text).units !== 0n } catch { return true }
+}
+
 const pisCofins = (v: Violations, field: string, label: string, r: MerchandiseItemFact['pis']): NfePisCofinsInput => {
   if (!r) { v.add(field, `${label}: o faturamento não registrou o CST do item`); return { CST: null } }
   // NFE.E7.P3 (S3 da ficha): linha com a quantidade ou o valor por unidade do cálculo por quantidade — nenhum grupo da tabela a leva; recusa, como o IPI.
-  if (positive(r.qtSaleQtty) || positive(r.qtAliqValue)) v.add(field, `${label} por quantidade — ${OUT_OF_FIRST_RELEASE}`)
+  if (nonZero(r.qtSaleQtty) || nonZero(r.qtAliqValue)) v.add(field, `${label} por quantidade — ${OUT_OF_FIRST_RELEASE}`)
   return { CST: r.cst, vBC: r.baseValue, pAliq: r.aliqValue, value: r.tagValue }
 }
 

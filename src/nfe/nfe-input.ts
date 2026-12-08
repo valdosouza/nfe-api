@@ -21,7 +21,8 @@ import type { CsrtProof } from './tech-responsible'
  *    divisão não fecha nas casas do leiaute, RECUSA — nunca arredonda calado;
  *  - pagamento e cobrança (S4 — D-NE272, D-NE275, D-NE48): `detPag` por forma, das parcelas do faturamento; `cobr` só na venda com
  *    parcela de vencimento posterior à emissão; nota SEM parcela no financeiro e devolução = forma 90 com valor zero, sem cobrança;
- *  - PIS/COFINS (S2): o CST tem de estar REGISTRADO pelo faturamento; ausente = violação com o item — nunca se assume o CST 07.
+ *  - PIS/COFINS (S2): o CST tem de estar REGISTRADO pelo faturamento; ausente = violação com o item — nunca se assume o CST 07. A base, a
+ *    alíquota e o valor vão ao builder como foram gravados (NFE.E7.P3); a linha por quantidade é recusada.
  *  - ICMS e IPI (NFE.E7.P4): o registro inteiro do ICMS e o IPI de saída ad valorem vão ao builder como foram gravados (a nfe-api não
  *    calcula, D-NE248); a ponte só recusa o que nenhum grupo leva (FCP-ST retido, IPI por quantidade, IPI na devolução, IPI de CST não tributado com valor).
  * Devolve a entrada ou lança `HttpError` 422 `FISCAL_DOCUMENT_INVALID` com TODAS as violações de uma vez (D-NE43). O que é regra de
@@ -88,6 +89,8 @@ const positive = (text: string | null | undefined): boolean => {
 
 const pisCofins = (v: Violations, field: string, label: string, r: MerchandiseItemFact['pis']): NfePisCofinsInput => {
   if (!r) { v.add(field, `${label}: o faturamento não registrou o CST do item`); return { CST: null } }
+  // NFE.E7.P3 (S3 da ficha): linha com a quantidade ou o valor por unidade do cálculo por quantidade — nenhum grupo da tabela a leva; recusa, como o IPI.
+  if (positive(r.qtSaleQtty) || positive(r.qtAliqValue)) v.add(field, `${label} por quantidade — ${OUT_OF_FIRST_RELEASE}`)
   return { CST: r.cst, vBC: r.baseValue, pAliq: r.aliqValue, value: r.tagValue }
 }
 

@@ -107,6 +107,19 @@ describe('ponte fatos → entrada: violações, TODAS de uma vez', () => {
     ])
   })
 
+  it('NFE.E7.P3 (S3): PIS/COFINS por quantidade → violação com o item; zero nas duas colunas não é por quantidade, e o registrado vai ao builder como foi gravado', () => {
+    const line = (over: Partial<NonNullable<MerchandiseItemFact['pis']>>) => ({ cst: '01', baseValue: '3000.00', aliqValue: '1.65', tagValue: '49.50', qtSaleQtty: null, qtAliqValue: null, ...over })
+    const second = { quantity: '3', unitValue: '333.333333' }
+    expect(violations(sources({ items: [
+      item(10, { pis: line({ cst: '03', baseValue: '0.00', aliqValue: '0.50', tagValue: '5.00', qtSaleQtty: '10.0000' }) }),
+      item(30, { ...second, cofins: line({ cst: '99', baseValue: '0.00', qtAliqValue: '0.5000' }) }),
+    ] }))).toEqual(['det[10].pis: PIS por quantidade — fora-do-primeiro-release', 'det[30].cofins: COFINS por quantidade — fora-do-primeiro-release'])
+    expect(violations(sources({ items: [item(10, { pis: line({ qtSaleQtty: 'abc' }) }), item(30, second)] }))).toEqual(['det[10].pis: PIS por quantidade — fora-do-primeiro-release'])
+    const input = nfeInputFromFacts(sources({ items: [item(10, { pis: line({ qtSaleQtty: '0.0000', qtAliqValue: '0.0000' }), cofins: line({ aliqValue: '7.60', tagValue: '228.00' }) }), item(30, second)] }))
+    expect([input.items[0].pis, input.items[0].cofins]).toEqual([{ CST: '01', vBC: '3000.00', pAliq: '1.65', value: '49.50' }, { CST: '01', vBC: '3000.00', pAliq: '7.60', value: '228.00' }])
+    expect(input.items[1].pis).toEqual({ CST: '07', vBC: '0.00', pAliq: '0.00', value: '0.00' })
+  })
+
   const IPI99 = { cst: '99', classFrameCode: '999', baseValue: '100.00', aliqValue: '5.00', tagValue: '5.00', unitQtty: null, unitValue: null }
   const NIL_FCP = { vbcfcp: null, pfcp: null, vfcp: null, vbcfcpst: null, pfcpst: null, vfcpst: null, pst: null, vbcfcpstret: null, pfcpstret: null, vfcpstret: null }
   /** Um item de R$ 100,00 com o CSOSN 900 de alíquota 4 (linha L6 da tabela), como as regras do piloto. */

@@ -211,9 +211,13 @@ describe('NFE.E5.P3.T2 — formato impossível, coerência com a chave e perfil 
       .toEqual(['det[10].icms.code: Código 61 fora da tabela de grupos de ICMS (CSOSN)'])
   })
 
-  it('fora do 1º release: PIS tributado, regime normal, exterior, entrada que não é devolução, contingência', () => {
+  it('NFE.E7.P3: o PIS tributado (CST 01) deixou de ser "fora do 1º release" — sem a base, a alíquota e o valor registrados, a recusa é a dos três campos', () => {
+    expect(fieldsOf(saleInput({ items: [saleItem(0, { pis: { CST: '01' } }), saleItem(1)] })))
+      .toEqual(['det[10].pis.vBC: Campo obrigatório vazio', 'det[10].pis.pAliq: Campo obrigatório vazio', 'det[10].pis.value: Campo obrigatório vazio'])
+  })
+
+  it('fora do 1º release: regime normal, exterior, entrada que não é devolução, contingência', () => {
     const out = (input: NfeInput, key = KEY) => fieldsOf(input, key).filter(f => f.includes('fora-do-primeiro-release'))
-    expect(out(saleInput({ items: [saleItem(0, { pis: { CST: '01' } }), saleItem(1)] }))).toEqual(['det[10].pis.CST: CST 01 — fora-do-primeiro-release'])
     expect(out(saleInput({ emit: { ...base.emit, CRT: '3' } }))).toEqual(['emit.CRT: Regime 3 — fora-do-primeiro-release'])
     expect(out(saleInput({ idDest: '3' }))).toHaveLength(1)
     expect(out(saleInput({ tpNF: '0' }))).toEqual(['ide.tpNF: Nota de entrada que não é devolução — fora-do-primeiro-release'])

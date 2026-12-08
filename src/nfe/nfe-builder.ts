@@ -6,6 +6,7 @@ import { dec0302a04, dec1104v, dec1110v, dec1302, dec1302Opc, digits, FormatErro
 import { productDescriptionFor, recipientNameFor, type TpAmbCode } from './homologation'
 import { ICMS_FIELD_TAGS, icmsGroupOf, icmsGroupXml, type NfeIcmsInput } from './icms-groups'
 import { NFE_MAX_ITEMS, nItemAttribute, type NumberedItem } from './item-numbering'
+import { pisCofinsGroupXml, type NfePisCofinsInput } from './pis-cofins-groups'
 import { complementaryInfo, simplesTexts } from './simples-text'
 import { infRespTecXml, type CsrtProof } from './tech-responsible'
 import { icmsTotOf, type ItemTotalsCents } from './totals'
@@ -20,8 +21,10 @@ import { icmsTotOf, type ItemTotalsCents } from './totals'
  * (`nfe-input.ts`).
  *
  * PERFIL DO 1º RELEASE (S1 da ficha): modelo 55, emissão normal, `finNFe` 1 (venda, nota de saída) e 4 (devolução de venda própria, nota
- * de ENTRADA do mesmo emitente — S6), destinatário no Brasil; PIS e COFINS em `…NT` (CST 04 a 09) e `…Outr` (49 a 99). O que sai disso é
- * recusado com o motivo `fora-do-primeiro-release`.
+ * de ENTRADA do mesmo emitente — S6), destinatário no Brasil. O que sai disso é recusado com o motivo `fora-do-primeiro-release`.
+ *
+ * PIS e COFINS (NFE.E7.P3): o grupo sai do CST pela tabela de `pis-cofins-groups.ts` (`…Aliq` nos CST 01 e 02, `…NT` nos 04 a 09, `…Outr`
+ * nos 49 a 99), com o que o faturamento registrou; o cálculo por quantidade é recusado.
  *
  * ICMS (NFE.E7.P4): TODOS os grupos de CST e de CSOSN saem pela tabela de `icms-groups.ts`, com o que o faturamento registrou; o lado é o
  * do CRT do emitente. O CRT 2, 3 e 4 seguem recusados aqui (o NFE.E7.P3 abre o 3; o NFE.E7.P2, o 2 e o 4).
@@ -40,13 +43,9 @@ export const VER_PROC = 'SETES-NFE-API-1.0'
 
 /** CFOP em que a rej. 600 não se aplica (remessa e retorno de demonstração, conserto ou reparo — MOC 7.00 anexo I, N12a-20; RF-NFE-67). */
 const REJ_600_EXEMPT_CFOP = ['5912', '5913', '5915', '5916', '6915', '6916']
-const NT_CST = ['04', '05', '06', '07', '08', '09']
 /** IPI: os CST do `IPITrib` e os do `IPINT` (leiaute 4.00, `TIpi`). */
 export const IPI_TRIB_CST = ['00', '49', '50', '99']
 const IPI_NT_CST = ['01', '02', '03', '04', '05', '51', '52', '53', '54', '55']
-/** Os CST do grupo `PISOutr`/`COFINSOutr`, como o XSD os enumera (49 a 56, 60 a 67, 70 a 75, 98 e 99) — não é a faixa corrida 49 a 99. */
-const OUTR_CST = ['49', '50', '51', '52', '53', '54', '55', '56', '60', '61', '62', '63', '64', '65', '66', '67', '70', '71', '72', '73', '74', '75', '98', '99']
-const isOutrCst = (cst: string): boolean => OUTR_CST.includes(cst)
 /** Tetos de ocorrência do leiaute. */
 const MAX_PAYMENTS = 100
 /** `AAAA-MM-DD` que existe no calendário. */
@@ -72,11 +71,7 @@ export interface NfeAddressInput {
   xMun: string | null; UF: string | null; CEP: string | null
 }
 
-export interface NfePisCofinsInput {
-  CST: string | null
-  /** Só nos CST 49 a 99 (`…Outr`): base, alíquota e valor como texto decimal; ausentes = zero. */
-  vBC?: string | null; pAliq?: string | null; value?: string | null
-}
+export type { NfePisCofinsInput }
 
 /**
  * IBS/CBS do Simples no DAS (NFE.E5.P6; NT 2026.005; D-NE286): o que o faturamento congelou para o item — o builder só ESCREVE, nunca calcula
@@ -206,19 +201,6 @@ function personIdXml(w: Writer, path: string, p: { CNPJ?: string | null; CPF?: s
   return isValidCpf(p.CPF as string) ? xmlElement('CPF', p.CPF as string) : w.fail(`${path}.CPF`, 'CPF inválido')
 }
 
-function pisCofinsXml(w: Writer, path: string, kind: 'PIS' | 'COFINS', v: NfePisCofinsInput): { xml: string; cents: number } {
-  const cst = v.CST
-  if (cst === null || cst === undefined || cst === '') return { xml: w.fail(`${path}.CST`, 'Campo obrigatório vazio'), cents: 0 }
-  if (NT_CST.includes(cst)) return { xml: xmlGroup(kind, xmlGroup(`${kind}NT`, xmlElement('CST', cst))), cents: 0 }
-  if (!isOutrCst(cst)) return { xml: w.fail(`${path}.CST`, `CST ${cst.slice(0, 2)} — ${OUT_OF_FIRST_RELEASE}`), cents: 0 }
-  let cents = 0
-  const inner = xmlElement('CST', cst)
-    + w.try(`${path}.vBC`, () => xmlElement('vBC', dec1302(toCents(v.vBC ?? '0'))))
-    + w.try(`${path}.pAliq`, () => xmlElement(kind === 'PIS' ? 'pPIS' : 'pCOFINS', dec0302a04(v.pAliq ?? '0')))
-    + w.try(`${path}.value`, () => { cents = toCents(v.value ?? '0'); return xmlElement(kind === 'PIS' ? 'vPIS' : 'vCOFINS', dec1302(cents)) })
-  return { xml: xmlGroup(kind, xmlGroup(`${kind}Outr`, inner)), cents }
-}
-
 /**
  * O grupo `IPI` do item (NFE.E7.P4.T4): só o tributado ad valorem (`IPITrib` com vBC, pIPI e vIPI). Item sem IPI não leva o grupo; o CST de
  * `IPINT`, o IPI por quantidade e o IPI na devolução (que iria em `impostoDevol`, S2 da ficha) são recusados.
@@ -328,8 +310,9 @@ function itemXml(w: Writer, input: NfeInput, it: NfeItemInput, from2027: boolean
   const icms = icmsGroupXml(w, p, input.emit.CRT, it.icms)
 
   const ipi = ipiXml(w, `${p}.ipi`, input.finNFe === '4', it.ipi)
-  const pis = pisCofinsXml(w, `${p}.pis`, 'PIS', it.pis)
-  const cofins = pisCofinsXml(w, `${p}.cofins`, 'COFINS', it.cofins)
+  // PIS e COFINS — o grupo do CST, pela tabela (NFE.E7.P3): o que o faturamento registrou; o grupo não depende do CRT.
+  const pis = pisCofinsGroupXml(w, `${p}.pis`, 'PIS', it.pis)
+  const cofins = pisCofinsGroupXml(w, `${p}.cofins`, 'COFINS', it.cofins)
   const imposto = xmlGroup('imposto',
     (it.vTotTribCents === 0 ? '' : cents('vTotTrib', it.vTotTribCents, false, 'vTotTrib')) + xmlGroup('ICMS', icms.xml) + ipi.xml + pis.xml + cofins.xml + (simples ? simples.group : ''))
 

@@ -50,7 +50,7 @@ centavos; o vNF do ERP conferido contra `fiscal-api/merchandise-total`, tolerân
 núcleo — D-NE103); `nfe-input.ts` (a PONTE pura fatos do P2 → entrada do builder: finNFe/tpNF/idDest pelo elo da devolução e pelo CFOP, valores do item pela
 fórmula do faturamento, unidade tributável pelo fator, pagamento e `cobr` das parcelas — D-NE272); `errors.ts` (códigos). **Perfil do 1º release**: modelo
 55, emissão normal, venda (finNFe 1, saída) e devolução de venda PRÓPRIA (finNFe 4, nota de ENTRADA do mesmo emitente, referência POR ITEM, tPag 90, sem
-cobrança), emitente do Simples (CRT 1) e do regime normal (CRT 3 — NFE.E7.P3; o 2 e o 4 seguem recusados), ICMS pelo código na tabela de `icms-groups.ts` (CSOSN no CRT 1, CST no CRT 3 — NFE.E7.P4), PIS/COFINS pelo CST na tabela de `pis-cofins-groups.ts` (01 e 02 com alíquota, 04 a 09 sem valor e os do grupo `Outr` que o XSD enumera: 49 a 56, 60 a 67, 70 a 75, 98, 99; o 03, por quantidade, é recusado); o resto = recusa `fora-do-primeiro-release`. ⚠️ Conhecimento negativo:
+cobrança) e, desde o NFE.E8.P1 (PM-20), a devolução a fornecedor (finNFe 4, nota de SAÍDA) e a nota de entrada que não é devolução (finNFe 1, entrada) — ver o parágrafo do NFE.E8.P1, emitente do Simples (CRT 1) e do regime normal (CRT 3 — NFE.E7.P3; o 2 e o 4 seguem recusados), ICMS pelo código na tabela de `icms-groups.ts` (CSOSN no CRT 1, CST no CRT 3 — NFE.E7.P4), PIS/COFINS pelo CST na tabela de `pis-cofins-groups.ts` (01 e 02 com alíquota, 04 a 09 sem valor e os do grupo `Outr` que o XSD enumera: 49 a 56, 60 a 67, 70 a 75, 98, 99; o 03, por quantidade, é recusado); o resto = recusa `fora-do-primeiro-release`. ⚠️ Conhecimento negativo:
 o `TNFe` EXIGE a `Signature` — só a NF-e assinada passa no `validateMessage('NFe', …)` (raiz `nfe_v4.00.xsd` do PL_010f; a `enviNFe` é da NFE.E6.P1); as
 rej. da devolução por item são a 1193 e a 1194 (esta só na devolução de SAÍDA), não a 1039/1048; o builder exige o CST de PIS/COFINS e NÃO assume o 07
 (o faturamento do ERP web ainda não o registra no Simples); fora de `item-numbering.ts` ninguém escreve `nItem: valor` — o `det` usa `nItemAttribute`.
@@ -63,8 +63,24 @@ a R9 sozinha = `FISCAL_TOTALS_MOTOR_DEFECT`). PURA: o relógio, as UFs, o ambien
 é importado (cerca no teste). 15 regras em `LAYER1_RULES` (R1 chave, R2 `dhEmi`, R3 UF/ambiente/município, R4 emissão normal + modelo 55 + CRT 1 ou 3, R5 texto de
 homologação e CNPJ do destinatário, R6 responsável técnico, R7 `nItem`, R8 `ICMSTot` por campo com a rejeição de cada um, R9 vNF, R10 XSD, R11 formato do
 texto, R12 tamanho, R13 pagamento, R14 devolução e chave referenciada, R15 o que o regime normal pede e a nfe-api ainda não escreve — NFE.E7.P3). O tamanho é conferido ANTES de ler. Quem compõe a transmissão (NFE.E6.P1) monta o
-contexto e chama `assertLayer1` antes de assinar e de abrir tentativa; os limites aceitos (indTot, PISST, CPF, NFref em venda, ISSQN, emitente trocado) estão
+contexto e chama `assertLayer1` antes de assinar e de abrir tentativa; os limites aceitos (indTot, PISST, CPF, ISSQN, emitente trocado) estão
 na ficha §9 e na árvore. Teste: `src/__tests__/nfe-layer1.test.ts` (a cerca do catálogo confere as regras que de fato acenderam).
+**Devolução a fornecedor, chave digitada e entrada que não é devolução** (NFE.E8.P1, PM-20; `NFE-API#13` a `#15`; RF-DEV-03, RF-DEV-05, RF-NFE-67, RF-NFE-56 — ficha
+`projetos/nfe-api/SUBJECT/NFE_SEFAZ/ficha-nfe-e8-p1-devolucao-fornecedor-entrada.md`): o builder escreve a finalidade e o tipo que RECEBE (`finNFe` 1 ou 4 nos dois sentidos); a devolução
+referencia POR ITEM (a origem no sistema, `origin`) ou no CABEÇALHO (`NfeInput.refNFe`, a chave digitada — `NFref/refNFe` depois do `verProc`, uma por nota), nunca os dois
+(rej. 1010) e nunca nenhum (rej. 321); cada chave referenciada passa pela forma `TChNFe` (CNPJ alfanumérico aceito), DV (547 no cabeçalho), UF que existe (522), ano de 06
+em diante e mês de 01 a 12 (524), modelo 55, série de pessoa física recusada, diferente da própria nota (316 no cabeçalho; no item, nenhuma leva número) e pela RAIZ do CNPJ da chave = a do destinatário na devolução de SAÍDA (destinatário sem CNPJ =
+recusa) e a do emitente na de ENTRADA (uma linha por chave: a forma OU a raiz); `refNFe` fora da devolução = recusa. Na nota que não é venda, o CFOP confere com o tipo (518, 519)
+e o destino (732, 733), exterior (3 e 7) fora do release, e o `idDest` com as UFs (772 com CNPJ do destinatário ≠ do emitente; 773 sem consumidor final; 521 com o
+destinatário contribuinte, fora a operação presencial sem frete) — a venda segue sem essas conferências (S2), e a camada 1 ainda não as confere (fica para antes de o NFE.E8.P2
+abrir a ponte). A trava da 1115 do CRT 3 olha também o `refNFe` e vale para a entrada que não é devolução; a devolução de 2027 do CRT 1 com `refNFe` e a devolução a
+fornecedor de 2027 do CRT 1 são recusadas (S3: o grupo da origem de terceiro não é conhecido), e o item de devolução cuja origem é de 2027 sem o grupo copiado também
+(D-NE288). `pinInput` prende também o `refNFe`, o CNPJ do destinatário e as UFs (sonda em `nfe-return.test.ts`). Camada 1: a R13 dispensa a 865 com a forma 90 sozinha
+também fora da devolução e exige `vPag` 0 em toda forma 90 (904 — D-NE275; antes, a venda sem parcela era barrada; o `tPag` 91 não é tratado — achado na árvore); a R14 aceita
+UM `NFref` com `refNFe` (255 para mais de um, 681 `refNF`, 682 `refNFP`, outro tipo sem número, e a 321 quando o cabeçalho não traz `refNFe`), confere a chave (547, 522, 524 e
+316 no cabeçalho, sem número no item) e a raiz (sem número — a 1194 tem fonte em conflito) e acusa todo `NFref` fora da devolução. ⚠️ A PONTE (`nfe-input.ts`) ainda
+RECUSA a entrada sem elo de devolução e a devolução com CFOP de saída (S1): a finalidade gravada pelo ERP e a chave digitada só são lidas no NFE.E8.P2 — até lá as duas
+notas novas não chegam à transmissão. Fixtures: `supplierReturnInput`, `typedReturnInput`, `entryInput`, `supplierKey`, `ALNUM_CNPJ` em `nfe-fixtures.ts`.
 **Transmitir, consultar e reconferir** (NFE.E6.P1, D-NE282/D-NE283/D-NE284/D-NE296 — ficha `projetos/nfe-api/SUBJECT/NFE_SEFAZ/ficha-nfe-e6-p1-transmitir-consultar-reconferir.md`): `src/nfe/dh-emi.ts` (o `dhEmi` =
 data do `dt_emission` + hora de parede, na zona do estabelecimento, do `created_at` UTC do evento E da VIDA ATUAL da nota (`vw_invoice_life` — D-NE296: a linha da nota guarda o 1º faturamento quando ela revive) — nunca o relógio; nota sem evento E = 422); `src/nfe/compose.ts` (os fatos do ERP só por `src/facts`; na devolução cada item é
 conferido contra o `-procNFe.xml` ARQUIVADO da origem antes de qualquer tentativa); `src/nfe/attempt.ts` (o ÚNICO escritor da tabela das tentativas e o ÚNICO que chama `nextInvoiceNumber`:

@@ -132,7 +132,7 @@ cerca por AST sem `eval`/`Function`/nome montado/`erp` sombreado, sonda do boot 
 estrito, eco do modelo cortado, leitor das faixas pelo índice. Q-NE169 (UNIQUE da prova sem institution) aberta — rec. manter.
 
 **Scripts**: `npm run dev` (porta 3003; `.env` a partir do `.env.example` — o MESMO usuário `fiscal_api` e a MESMA `FISCAL_MASTER_KEYS` da
-nfse-api) · `npm test` (73 arquivos de teste, 71 rodam / 1494 testes, 1474 passam, 19 do motor real pulados e 1 todo — 2026-12-07, com o CRT 3 e o PIS/COFINS com alíquota da NFE.E7.P3; medido na worktree `nfe-api-e7-p3`: 1473 passam e 1 falha, a `voice-kind-fence`, que só passa na pasta `nfe-api` — numa cópia com esse nome, 5 de 5) · `npm run typecheck` · `npm run db:migrate` (aplica núcleo 001–009 + nfe-api 001 a 003 — na publicação, no `fiscal_api`
+nfse-api) · `npm test` (73 arquivos de teste, 71 rodam / 1529 testes, 1509 passam, 19 do motor real pulados e 1 todo — 2026-12-12, com a devolução a fornecedor e a entrada que não é devolução do NFE.E8.P1, na pasta `nfe-api`; a `voice-kind-fence` só passa numa pasta com esse nome, e o teste de tempo dos 990 itens do `danfe-gates.test.ts` pode falhar quando a máquina está carregada — sozinho, 33 de 33) · `npm run typecheck` · `npm run db:migrate` (aplica núcleo 001–009 + nfe-api 001 a 003 — na publicação, no `fiscal_api`
 do dev; D-NE168) · `npm run prove:001` (SÓ em `FISCAL_DB_NAME=fiscal_api_adv*` — recusa o real) · `npm run explain:leituras` · `npm run token:dev`.
 ⚠️ A nfe-api **não fica no ar** (D-NE168 — sobe só para o passeio); nenhuma rota de NF-e é servida antes da NE-3/NE-5.
 

@@ -1,5 +1,5 @@
-import { HttpError, isValidCnpj, isValidCpf, xmlElement, xmlGroup, xmlOptionalElement, XmlUnwritableError, type TechnicalResponsible } from 'fiscal-api'
-import { assertAccessKey } from '../authority/messages'
+import { HttpError, isValidCnpj, isValidCpf, mod11Ascii48, xmlElement, xmlGroup, xmlOptionalElement, XmlUnwritableError, type TechnicalResponsible } from 'fiscal-api'
+import { assertAccessKey, CUF } from '../authority/messages'
 import { infNFeId } from './access-key'
 import { documentInvalid, OUT_OF_FIRST_RELEASE } from './errors'
 import { dec0302a04, dec1104v, dec1110v, dec1302, dec1302Opc, digits, FormatError, nfeText, toCents } from './formats'
@@ -20,8 +20,14 @@ import { icmsTotOf, type ItemTotalsCents } from './totals'
  * só), assina, calcula imposto, corrige o vNF, lê banco. A entrada é tipada pelo LEIAUTE; quem a monta a partir dos fatos do ERP é a ponte
  * (`nfe-input.ts`).
  *
- * PERFIL DO 1º RELEASE (S1 da ficha): modelo 55, emissão normal, `finNFe` 1 (venda, nota de saída) e 4 (devolução de venda própria, nota
- * de ENTRADA do mesmo emitente — S6), destinatário no Brasil. O que sai disso é recusado com o motivo `fora-do-primeiro-release`.
+ * PERFIL DO 1º RELEASE (S1 da ficha): modelo 55, emissão normal, destinatário no Brasil, `finNFe` 1 e 4 nos dois sentidos (NFE.E8.P1, PM-20):
+ * a venda (`finNFe` 1, saída), a nota de entrada que não é devolução (`finNFe` 1, entrada), a devolução de venda própria (`finNFe` 4, nota de
+ * ENTRADA do mesmo emitente) e a devolução a fornecedor (`finNFe` 4, nota de SAÍDA). A finalidade e a referência são as que o builder RECEBE
+ * (a finalidade gravada pelo ERP é lida pelo `NFE.E8.P2` — `NFE-API#13`). A devolução referencia a origem POR ITEM (a origem no sistema) ou
+ * no CABEÇALHO, com o `refNFe` (a chave digitada), nunca os dois (`NFE-API#14`); a chave referenciada é conferida pela forma, pelo DV, pelo
+ * modelo 55, por não ser a da própria nota e pela raiz do CNPJ (`NFE-API#15`). Na nota que não é venda o CFOP confere com o tipo e o destino
+ * e o `idDest` com as UFs (S2 da ficha do NFE.E8.P1), recusados com o número da rejeição. O exterior, as outras finalidades e os outros
+ * modelos são recusados com o motivo `fora-do-primeiro-release`.
  *
  * PIS e COFINS (NFE.E7.P3): o grupo sai do CST pela tabela de `pis-cofins-groups.ts` (`…Aliq` nos CST 01 e 02, `…NT` nos 04 a 09, `…Outr`
  * nos 49 a 99), com o que o faturamento registrou; o cálculo por quantidade é recusado.
@@ -61,6 +67,8 @@ const isRealDate = (date: string): boolean => {
 }
 /** A partir desta data o Simples Nacional declara IBS/CBS em todo documento (RF-CAL-04 — Ato Conjunto 4/2026): o builder escreve o grupo do Simples (NFE.E5.P6); antes dela NÃO escreve (RF-NFE-69). */
 export const IBSCBS_SIMPLES_FROM = '2027-01-01'
+/** O mesmo marco no `AAMM` da chave referenciada (posições 3 a 6): a nota de origem de 2027 em diante tem o grupo do Simples (D-NE288). */
+const IBSCBS_SIMPLES_ORIGIN_FROM = '2701'
 /**
  * A partir desta data o fisco rejeita, em homologação, a NF-e de emitente de CRT 3 sem o grupo `IBSCBS` (rej. 1115 — regra UB12-10 da
  * NT 2025.002 v1.53, RF-CAL-10; a obrigação legal é de 03/08/2026, RF-CAL-03). O grupo do regime regular é do NFE.E7.P5: até lá a nota que a
@@ -81,6 +89,8 @@ const SIMPLES_ACTIVITIES = ['01', '02', '03', '04']
 /** `indPres` que obriga o `indIntermed` (rej. 434); nos demais ele não vai (rej. 435). */
 const PRES_WITH_INTERMED = ['2', '3', '4', '9']
 const UF_CODES = ['AC', 'AL', 'AM', 'AP', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MG', 'MS', 'MT', 'PA', 'PB', 'PE', 'PI', 'PR', 'RJ', 'RN', 'RO', 'RR', 'RS', 'SC', 'SE', 'SP', 'TO']
+/** A forma `TChNFe` do leiaute: o CNPJ do emitente (posições 7 a 20) pode ser alfanumérico (NT Conjunta 2025.001; S4 da ficha do NFE.E8.P1). */
+const TCH_NFE = /^[0-9]{6}[0-9A-Z]{12}[0-9]{26}$/
 const DH_EMI = /^(20[0-9]{2})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]([-+](0[0-9]|1[01]):00|\+12:00)$/
 
 export interface NfeAddressInput {
@@ -158,6 +168,11 @@ export interface NfeInput {
   /** 1 = interna, 2 = interestadual. */
   idDest: '1' | '2' | '3'
   finNFe: '1' | '4'
+  /**
+   * Devolução com a nota de origem DIGITADA (`NFE-API#14`, NFE.E8.P1): a chave dela, escrita no cabeçalho (`NFref/refNFe`), uma por nota, só
+   * NF-e (55). Com ela nenhum item leva `origin`; a origem que está no sistema vai por item. Fora da devolução, recusada.
+   */
+  refNFe?: string | null
   indFinal: '0' | '1'
   indPres: string
   emit: { CNPJ: string | null; xNome: string | null; xFant?: string | null; ender: NfeAddressInput; IE: string | null; CRT: string | null }
@@ -221,6 +236,37 @@ function personIdXml(w: Writer, path: string, p: { CNPJ?: string | null; CPF?: s
   return isValidCpf(p.CPF as string) ? xmlElement('CPF', p.CPF as string) : w.fail(`${path}.CPF`, 'CPF inválido')
 }
 
+/** O que a referência da devolução confere em cada chave (NFE.E8.P1): a própria chave e a raiz que o CNPJ da chave tem de ter. */
+interface ReferenceContext {
+  /** A chave desta nota: a referenciada não pode ser ela (rej. 316 no cabeçalho; no item, sem número). */
+  ownKey: string
+  /** Item sem `origin` é recusado (a devolução referencia por item e o cabeçalho está vazio). */
+  itemRequired: boolean
+  /** A raiz (8 primeiras posições do CNPJ) que a chave tem de ter, e de quem é; `null` = não se confere (o destinatário sem CNPJ já foi recusado). */
+  root: { value: string; whose: string } | null
+}
+
+/** Os códigos de UF do IBGE que existem (a chave referenciada com outro é a rej. 522 no cabeçalho). */
+const CUF_CODES: ReadonlySet<string> = new Set(Object.values(CUF))
+
+/**
+ * A chave de uma nota REFERENCIADA (`refNFe` no cabeçalho, `chaveAcesso` no item — NFE.E8.P1, `NFE-API#15` item 2): a forma `TChNFe`, o DV, a
+ * UF (522), o ano de 06 em diante e o mês de 01 a 12 (524 — BA02-14 e BA02-20; o ano posterior ao corrente não é conferido, limite da ficha),
+ * o modelo 55 e o resto da forma da chave de acesso (`assertAccessKey`: a série de emitente pessoa física é recusada — F-NFE-5, L-3 da ficha);
+ * depois, diferente da chave desta nota. Devolve o problema (o texto e o tipo, que dá o número da rejeição no cabeçalho) ou `null`. O valor que
+ * não é texto é "fora da forma" (um acessor que muda de valor não vira erro cru — gate adversarial).
+ */
+function referencedKeyFault(key: unknown, ownKey: string): { kind: 'forma' | 'dv' | 'uf' | 'aamm' | 'propria'; text: string } | null {
+  if (typeof key !== 'string' || !TCH_NFE.test(key)) return { kind: 'forma', text: 'fora da forma' }
+  if (mod11Ascii48(key.slice(0, 43)) !== Number(key[43])) return { kind: 'dv', text: 'com DV que não confere' }
+  if (!CUF_CODES.has(key.slice(0, 2))) return { kind: 'uf', text: `com a UF ${key.slice(0, 2)}, que não existe` }
+  if (key.slice(2, 4) < '06' || !/^(0[1-9]|1[0-2])$/.test(key.slice(4, 6))) return { kind: 'aamm', text: `com o ano e mês ${key.slice(2, 6)} fora da faixa` }
+  if (key.slice(20, 22) !== '55') return { kind: 'forma', text: `de modelo ${key.slice(20, 22)} (só NF-e, modelo 55)` }
+  try { assertAccessKey(key) } catch (e) { return { kind: 'forma', text: `fora da forma: ${(e as Error).message.replace(/^chNFe: /, '')}` } }
+  if (key === ownKey) return { kind: 'propria', text: 'igual à da própria nota' }
+  return null
+}
+
 /**
  * O grupo `IPI` do item (NFE.E7.P4.T4): só o tributado ad valorem (`IPITrib` com vBC, pIPI e vIPI). Item sem IPI não leva o grupo; o CST de
  * `IPINT`, o IPI por quantidade e o IPI na devolução (que iria em `impostoDevol`, S2 da ficha) são recusados.
@@ -261,7 +307,15 @@ function simplesOf(w: Writer, input: NfeInput, crt: string | null, it: NfeItemIn
     if (s0 !== undefined && s0 !== null) w.fail(`${p}.simples`, 'IBS/CBS do Simples em nota de emitente do regime normal')
     return null
   }
-  if (s0 === null && isReturn) return null                                   // D-NE289: a origem de 2026 não tinha o grupo
+  // D-NE289: a origem de 2026 não tinha o grupo. A origem de 2027 em diante tem (D-NE288 — a venda do Simples de 2027 sai com ele): sem o grupo
+  // copiado, a devolução é recusada (gates do NFE.E8.P1 — o builder aceita a origem de terceiro por item, que a composição não confere).
+  if (s0 === null && isReturn) {
+    const originKey: unknown = it.origin?.accessKey
+    if (typeof originKey === 'string' && TCH_NFE.test(originKey) && originKey.slice(2, 6) >= IBSCBS_SIMPLES_ORIGIN_FROM) {
+      w.fail(`${p}.simples`, `Devolução de item cuja nota de origem é de 2027 em diante, sem o grupo de IBS/CBS da origem — ${OUT_OF_FIRST_RELEASE}`)
+    }
+    return null
+  }
   if (s0 === undefined || s0 === null) {
     w.fail(`${p}.simples`, isReturn
       ? `Devolução sem a decisão do grupo do Simples da origem — ${OUT_OF_FIRST_RELEASE}`
@@ -298,7 +352,7 @@ function simplesOf(w: Writer, input: NfeInput, crt: string | null, it: NfeItemIn
   return { activityXml, group, cents: { base: s.baseCents, ibs: s.withoutIbs ? 0 : s.ibsCents, cbs: s.cbsCents } }
 }
 
-function itemXml(w: Writer, input: NfeInput, crt: string | null, it: NfeItemInput, from2027: boolean): { xml: string; totals: ItemTotalsCents; simples: SimplesCents | null } {
+function itemXml(w: Writer, input: NfeInput, crt: string | null, it: NfeItemInput, from2027: boolean, ref: ReferenceContext): { xml: string; totals: ItemTotalsCents; simples: SimplesCents | null } {
   const p = `det[${it.numbered.itemId}]`
   const simples = simplesOf(w, input, crt, it, p, from2027)
   const cents = (field: string, value: number, optional: boolean, tag: string): string => w.try(`${p}.${field}`, () => {
@@ -342,18 +396,22 @@ function itemXml(w: Writer, input: NfeInput, crt: string | null, it: NfeItemInpu
   const imposto = xmlGroup('imposto',
     (it.vTotTribCents === 0 ? '' : cents('vTotTrib', it.vTotTribCents, false, 'vTotTrib')) + xmlGroup('ICMS', icms.xml) + ipi.xml + pis.xml + cofins.xml + (simples ? simples.group : ''))
 
-  // Devolução: a referência POR ITEM (chave + nItem da origem) é o último filho do `det`.
+  // Devolução: a referência POR ITEM (chave + nItem da origem) é o último filho do `det`. Uma linha por chave: a forma OU a raiz (NFE.E8.P1).
   let reference = ''
   if (input.finNFe === '4') {
-    if (!it.origin) reference = w.fail(`${p}.origin`, 'Devolução sem a nota de origem do item')
+    if (!it.origin) reference = ref.itemRequired ? w.fail(`${p}.origin`, 'Devolução sem a nota de origem do item') : ''
     else {
       const origin = it.origin
       reference = w.try(`${p}.origin`, () => {
-        try { assertAccessKey(origin.accessKey) } catch { throw new FormatError('texto-invalido', 'chave da nota de origem fora da forma') }
+        const fault = referencedKeyFault(origin.accessKey, ref.ownKey)
+        if (fault) throw new FormatError('texto-invalido', `chave da nota de origem ${fault.text}`)
         const n = origin.numbered?.nItem
         if (!Number.isInteger(n) || n < 1 || n > NFE_MAX_ITEMS) throw new FormatError('texto-invalido', 'item da nota de origem fora de 1 a 990')
         return xmlGroup('DFeReferenciado', xmlElement('chaveAcesso', origin.accessKey) + xmlElement('nItem', String(origin.numbered.nItem)))
       })
+      if (reference && ref.root && origin.accessKey.slice(6, 14) !== ref.root.value) {
+        reference = w.fail(`${p}.origin`, `A raiz do CNPJ da chave da nota de origem não é a ${ref.root.whose}`)
+      }
     }
   } else if (it.origin) reference = w.fail(`${p}.origin`, 'Nota de origem informada numa nota que não é devolução')
 
@@ -381,7 +439,7 @@ function assertShape(input: NfeInput): void {
   const texts = (o: Record<string, unknown>, path: string, keys: readonly string[]): void => { for (const k of keys) need(isText(o[k]), `${path}.${k}`) }
   if (!need(isObject(input), 'entrada')) throw documentInvalid('A entrada do builder está malformada', bad)
   const i = input as unknown as Record<string, any>
-  texts(i, 'ide', ['natOp', 'dhEmi', 'indPres', 'note'])
+  texts(i, 'ide', ['natOp', 'dhEmi', 'indPres', 'note', 'refNFe'])
   for (const side of ['emit', 'dest'] as const) {
     if (need(isObject(i[side]), side)) {
       texts(i[side], side, ['CNPJ', 'CPF', 'xNome', 'xFant', 'IE', 'CRT', 'indIEDest'])
@@ -414,8 +472,9 @@ function assertShape(input: NfeInput): void {
 
 /**
  * A entrada com os campos que DECIDEM as travas e também são ESCRITOS presos na primeira leitura (gates do NFE.E7.P3): no cabeçalho, a
- * finalidade, o tipo, o destino e o consumidor final; por item, o CFOP, o código de ICMS e a chave da nota de origem. O resto continua lido da
- * entrada. Sem isto, um acessor que mudasse de valor entre a conferência e a escrita driblava a recusa da rej. 1115 e a da 694 (a camada 1
+ * finalidade, o tipo, o destino, o consumidor final e a chave referenciada (NFE.E8.P1); o CNPJ do destinatário e a UF do emitente e a do
+ * destinatário (a raiz da chave referenciada e as rej. 772 e 773 — NFE.E8.P1); por item, o CFOP, o código de ICMS e a chave da nota de origem.
+ * O resto continua lido da entrada. Sem isto, um acessor que mudasse de valor entre a conferência e a escrita driblava a recusa da rej. 1115 e a da 694 (a camada 1
  * pegava o XML, mas a trava é daqui): conferir e escrever leem a mesma coisa.
  */
 function pinInput(source: NfeInput): NfeInput {
@@ -427,8 +486,16 @@ function pinInput(source: NfeInput): NfeInput {
       origin: { value: isObject(origin) ? Object.create(origin, { accessKey: { value: origin.accessKey } }) : origin },
     }) as NfeItemInput
   })
+  const emit: unknown = source.emit, dest: unknown = source.dest
+  const withUf = (party: Record<string, unknown>, extra: PropertyDescriptorMap): unknown => {
+    const ender: unknown = party.ender
+    return Object.create(party, { ...extra, ender: { value: isObject(ender) ? Object.create(ender, { UF: { value: ender.UF } }) : ender } })
+  }
   return Object.create(source, {
     finNFe: { value: source.finNFe }, tpNF: { value: source.tpNF }, idDest: { value: source.idDest }, indFinal: { value: source.indFinal },
+    refNFe: { value: source.refNFe },
+    emit: { value: isObject(emit) ? withUf(emit, {}) : emit },
+    dest: { value: isObject(dest) ? withUf(dest, { CNPJ: { value: dest.CNPJ } }) : dest },
     items: { value: items },
   }) as NfeInput
 }
@@ -465,8 +532,6 @@ export function buildNfeXml(source: NfeInput, accessKey: string): { xml: string;
   if (input.finNFe !== '1' && input.finNFe !== '4') w.fail('ide.finNFe', `Finalidade ${String(input.finNFe).slice(0, 1)} — ${OUT_OF_FIRST_RELEASE}`)
   if (input.idDest === '3') w.fail('ide.idDest', `Operação com o exterior — ${OUT_OF_FIRST_RELEASE}`)
   else if (input.idDest !== '1' && input.idDest !== '2') w.fail('ide.idDest', 'Valor fora do domínio do leiaute')
-  if (input.finNFe === '1' && input.tpNF !== '1') w.fail('ide.tpNF', `Nota de entrada que não é devolução — ${OUT_OF_FIRST_RELEASE}`)
-  if (input.finNFe === '4' && input.tpNF !== '0') w.fail('ide.tpNF', `Devolução de saída (a fornecedor) — ${OUT_OF_FIRST_RELEASE}`)
   if (input.items.length === 0) w.fail('det', 'Nota sem item')
   if (input.items.length > NFE_MAX_ITEMS) w.fail('det', `Mais de ${NFE_MAX_ITEMS} itens (rej. 927)`)
   const positions = input.items.map(it => it.numbered.nItem)
@@ -474,6 +539,71 @@ export function buildNfeXml(source: NfeInput, accessKey: string): { xml: string;
   if (input.emit.ender.UF && key.cUF && input.emit.ender.cMun && !String(input.emit.ender.cMun).startsWith(key.cUF)) {
     w.fail('emit.ender.cMun', 'Município do emitente de UF diferente da chave de acesso')
   }
+
+  // ---- a nota que não é venda (NFE.E8.P1, S2 da ficha; `NFE-API#15` item 5) -----------------------------------------------------------
+  // A devolução nos dois sentidos e a entrada que não é devolução: o CFOP de cada item confere com o tipo (rej. 518 e 519) e com o destino
+  // (rej. 732 e 733), e o `idDest` com as UFs (rej. 772 e 773, com as condições da regra — a nfe-api não escreve entrega nem retirada). O
+  // exterior (CFOP 3 e 7) fica fora do 1º release. Na venda (`finNFe` 1, saída) o tipo e o destino saem do CFOP pela ponte e nada muda aqui.
+  const isReturn = input.finNFe === '4'
+  const isSale = input.finNFe === '1' && input.tpNF === '1'
+  if (!isSale && (input.tpNF === '0' || input.tpNF === '1') && (input.idDest === '1' || input.idDest === '2')) {
+    for (const it of input.items) {
+      const c = it.CFOP
+      if (typeof c !== 'string' || !/^[123567][0-9]{3}$/.test(c)) continue                       // a forma é do campo (`det[].CFOP`)
+      const f = `det[${it.numbered.itemId}].CFOP`
+      if (c[0] === '3' || c[0] === '7') { w.fail(f, `CFOP ${c} de operação com o exterior — ${OUT_OF_FIRST_RELEASE}`); continue }
+      if (input.tpNF === '1' && (c[0] === '1' || c[0] === '2')) w.fail(f, `CFOP ${c} de entrada em nota de saída (rej. 518)`)
+      if (input.tpNF === '0' && (c[0] === '5' || c[0] === '6')) w.fail(f, `CFOP ${c} de saída em nota de entrada (rej. 519)`)
+      if ((c[0] === '2' || c[0] === '6') && input.idDest !== '2') w.fail(f, `CFOP ${c} de operação interestadual com idDest diferente de 2 (rej. 732)`)
+      if ((c[0] === '1' || c[0] === '5') && input.idDest !== '1') w.fail(f, `CFOP ${c} de operação interna com idDest diferente de 1 (rej. 733)`)
+    }
+    const emitUf = input.emit.ender.UF, destUf = input.dest.ender.UF
+    if (emitUf && destUf) {
+      if (input.idDest === '2' && emitUf === destUf && input.dest.CNPJ !== key.cnpj) w.fail('ide.idDest', 'Operação interestadual com o destinatário na UF do emitente (rej. 772)')
+      if (input.idDest === '1' && input.indFinal === '0' && emitUf !== destUf) w.fail('ide.idDest', 'Operação interna, sem consumidor final, com o destinatário em outra UF (rej. 773)')
+      // rej. 521 (I08-70): interna com o destinatário contribuinte em outra UF — fora a operação presencial sem frete (Exceção 2; a Exceção 1,
+      // o `UFCons` do ISSQN, não se aplica: a nfe-api não escreve ISSQN). Com `indFinal` 0 a 773 já acusou.
+      else if (input.idDest === '1' && input.dest.indIEDest === '1' && emitUf !== destUf && !(input.indPres === '1' && input.transp.modFrete === '9')) {
+        w.fail('ide.idDest', 'Operação interna com o destinatário contribuinte em outra UF (rej. 521)')
+      }
+    }
+  }
+
+  // ---- a referência da devolução (NFE.E8.P1; `NFE-API#14` e `#15`; RF-DEV-03, RF-DEV-05) ---------------------------------------------
+  // Por item (a origem no sistema) ou no cabeçalho (a chave digitada, `refNFe`), nunca os dois (rej. 1010) e nunca nenhum (rej. 321). Cada chave
+  // referenciada passa pela forma e por não ser a desta nota, e o CNPJ dentro dela tem a raiz de quem emitiu a origem: na devolução de SAÍDA, o
+  // destinatário (o fornecedor); na de ENTRADA, o emitente desta nota (a origem é uma venda nossa). Uma linha por chave: a forma OU a raiz.
+  const refNFe: unknown = input.refNFe
+  const hasHeaderRef = refNFe !== null && refNFe !== undefined && refNFe !== ''
+  const anyItemOrigin = input.items.some(it => it.origin !== null && it.origin !== undefined)
+  let root: ReferenceContext['root'] = null
+  if (isReturn && input.tpNF === '0') root = { value: key.cnpj.slice(0, 8), whose: 'do emitente desta nota (a origem é uma venda dele)' }
+  else if (isReturn && input.tpNF === '1') {
+    const destCnpj = input.dest.CNPJ
+    if (typeof destCnpj === 'string' && destCnpj !== '') root = { value: destCnpj.slice(0, 8), whose: 'do destinatário (o emitente da nota de origem)' }
+    else w.fail('dest.CNPJ', 'Devolução de saída: o destinatário é o emitente da nota de origem e tem de ter CNPJ')
+  }
+  let nfRef = ''
+  if (hasHeaderRef && !isReturn) w.fail('ide.NFref.refNFe', 'Nota referenciada informada numa nota que não é devolução')
+  else if (hasHeaderRef) {
+    const k = refNFe as string
+    const fault = referencedKeyFault(k, accessKey)
+    const rejection = { forma: '', dv: ' (rej. 547)', uf: ' (rej. 522)', aamm: ' (rej. 524)', propria: ' (rej. 316)' }
+    if (fault) w.fail('ide.NFref.refNFe', `Chave referenciada ${fault.text}${rejection[fault.kind]}`)
+    else if (root && k.slice(6, 14) !== root.value) w.fail('ide.NFref.refNFe', `A raiz do CNPJ da chave referenciada não é a ${root.whose}`)
+    else nfRef = xmlGroup('NFref', xmlElement('refNFe', k))
+  }
+  if (isReturn && hasHeaderRef && anyItemOrigin) w.fail('ide.NFref', 'Devolução com a nota de origem no cabeçalho e nos itens (rej. 1010)')
+  if (isReturn && !hasHeaderRef && !anyItemOrigin) w.fail('ide.NFref', 'Devolução sem a nota de origem (rej. 321)')
+  // S3 da ficha do NFE.E8.P1 (L-4): de 2027 em diante a devolução do Simples espelha o grupo de IBS/CBS do item da nota referenciada
+  // (NT 2026.005 §2.4); a nota digitada não está no sistema e o grupo dela não é conhecido — recusa, qualquer que seja a data da chave. A
+  // devolução a fornecedor (de SAÍDA) por item também: a origem é nota de terceiro, que a composição não confere (gates do NFE.E8.P1).
+  if (isReturn && hasHeaderRef && crt === '1' && from2027) {
+    w.fail('ide.NFref.refNFe', `Devolução de 2027 do Simples com a nota de origem digitada: o grupo de IBS/CBS da origem não está no sistema — ${OUT_OF_FIRST_RELEASE}`)
+  } else if (isReturn && input.tpNF === '1' && crt === '1' && from2027) {
+    w.fail('ide.tpNF', `Devolução de 2027 do Simples a fornecedor: o grupo de IBS/CBS da nota de origem não está no sistema — ${OUT_OF_FIRST_RELEASE}`)
+  }
+  const refContext: ReferenceContext = { ownKey: accessKey, itemRequired: isReturn && !hasHeaderRef && anyItemOrigin, root }
 
   // ---- ide ------------------------------------------------------------------------------------------------------------------------
   const ide = xmlGroup('ide',
@@ -490,7 +620,8 @@ export function buildNfeXml(source: NfeInput, accessKey: string): { xml: string;
     + w.oneOf('ide.indFinal', input.indFinal, ['0', '1'], 'indFinal')
     + w.oneOf('ide.indPres', input.indPres, ['0', '1', '2', '3', '4', '5', '9'], 'indPres')
     + (PRES_WITH_INTERMED.includes(input.indPres) ? xmlElement('indIntermed', '0') : '')
-    + xmlElement('procEmi', PROC_EMI) + xmlElement('verProc', VER_PROC))
+    + xmlElement('procEmi', PROC_EMI) + xmlElement('verProc', VER_PROC)
+    + nfRef)
 
   // ---- emit e dest ------------------------------------------------------------------------------------------------------------------
   const emit = xmlGroup('emit',
@@ -504,9 +635,11 @@ export function buildNfeXml(source: NfeInput, accessKey: string): { xml: string;
   if (crt && crt !== '1' && crt !== '3') w.fail('emit.CRT', `Regime ${String(crt).slice(0, 1)} — ${OUT_OF_FIRST_RELEASE}`)
   // `NFE-API#11` (RF-CAL-10, rej. 1115): a nota de CRT 3 que o fisco rejeitaria sem o grupo `IBSCBS` do regime regular é recusada aqui, com UMA
   // linha, até o NFE.E7.P5 escrever o grupo — a venda de 01/07/2026 em diante e a devolução em que algum item referencia nota de 2027 em diante
-  // (a devolução que só referencia nota anterior a 2027 fica fora da regra — Exceção 1 da UB12-10 — e sai sem o grupo).
+  // (a devolução que só referencia nota anterior a 2027, no cabeçalho ou no item, fica fora da regra — Exceção 1 da UB12-10 — e sai sem o grupo).
   if (crt === '3') {
-    const refersTo2027 = input.items.some(it => { const k = it.origin?.accessKey; return typeof k === 'string' && /^[0-9]{44}$/.test(k) && k.slice(2, 6) >= IBSCBS_REGULAR_ORIGIN_FROM })
+    // A chave da origem: a do cabeçalho (`refNFe`) ou a de cada item, com o CNPJ alfanumérico (NFE.E8.P1).
+    const is2027Key = (k: unknown): boolean => typeof k === 'string' && TCH_NFE.test(k) && k.slice(2, 6) >= IBSCBS_REGULAR_ORIGIN_FROM
+    const refersTo2027 = is2027Key(refNFe) || input.items.some(it => is2027Key(it.origin?.accessKey))
     if ((input.finNFe === '1' && emissionDate !== '' && emissionDate >= IBSCBS_REGULAR_FROM) || (input.finNFe === '4' && refersTo2027)) {
       w.fail('emit.CRT', `Regime 3 sem o grupo de IBS/CBS do regime regular (rej. 1115) — ${OUT_OF_FIRST_RELEASE}`)
     }
@@ -524,7 +657,7 @@ export function buildNfeXml(source: NfeInput, accessKey: string): { xml: string;
   if (ieDest === '9' && input.tpNF === '1' && input.indFinal !== '1') w.fail('ide.indFinal', 'Destinatário não contribuinte exige consumidor final (rej. 696)')
 
   // ---- det --------------------------------------------------------------------------------------------------------------------------
-  const built = input.items.map(it => itemXml(w, input, crt, it, from2027))
+  const built = input.items.map(it => itemXml(w, input, crt, it, from2027, refContext))
   // Rej. 600 (RF-NFE-67): a não contribuinte, na nota de saída, só os CSOSN que a tabela marca (102, 103, 300, 400 e 500); fora os CFOP de
   // demonstração, conserto e reparo. A exceção do MEI (5904 e 6904) é do CRT 4, que o NFE.E7.P2 abre.
   if (ieDest === '9' && input.tpNF === '1') {
@@ -545,7 +678,6 @@ export function buildNfeXml(source: NfeInput, accessKey: string): { xml: string;
   }
 
   // ---- pagamento e cobrança ---------------------------------------------------------------------------------------------------------
-  const isReturn = input.finNFe === '4'
   let cobr = ''
   if (input.installments.length) {
     if (isReturn) w.fail('cobr', 'Devolução não leva cobrança (D-NE48)')

@@ -7,7 +7,7 @@ import { validateMessage } from '../authority/xsd'
 import { buildAccessKey } from '../nfe/access-key'
 import { numberItems } from '../nfe/item-numbering'
 import { buildNfeXml, type NfeInput, type NfeItemInput } from '../nfe/nfe-builder'
-import { returnKey, returnSaleInput, sale2027, saleInput, saleItem, saleKey, SETES_CNPJ, signNfe, simplesFor } from './nfe-fixtures'
+import { returnKey, returnOriginKey, returnSaleInput, sale2027, saleInput, saleItem, saleKey, SETES_CNPJ, signNfe, simplesFor, supplierKey, supplierReturnInput, typedReturnInput } from './nfe-fixtures'
 
 jest.setTimeout(120_000)
 
@@ -160,6 +160,37 @@ describe('NFE.E5.P6.T1 — a devolução de 2027 (D-NE288, D-NE289)', () => {
   it('devolução de 2027 sem a decisão (campo ausente) é recusada citando o item', () => {
     const { input, key } = returnOn([{ simples: null } as NfeItemInput, {} as NfeItemInput])
     expect(refusedOn(input, key).fields).toEqual([`det[2].simples: Devolução sem a decisão do grupo do Simples da origem — ${OUT}`])
+  })
+  // NFE.E8.P1 (S3, L-4 da ficha): de 2027 em diante a devolução do Simples espelha o grupo da nota referenciada (NT 2026.005 §2.4); a nota
+  // DIGITADA não está no sistema — a devolução de 2027 do CRT 1 com o `refNFe` é recusada com uma linha, qualquer que seja a data da chave.
+  it('S3: devolução de 2027 do Simples com a chave digitada (refNFe) → uma linha, com chave de 2026 ou de 2027, de entrada ou de saída', () => {
+    const S3 = `ide.NFref.refNFe: Devolução de 2027 do Simples com a nota de origem digitada: o grupo de IBS/CBS da origem não está no sistema — ${OUT}`
+    const on2027 = (input: NfeInput): NfeInput => ({ ...input, dhEmi: '2027-01-05T09:00:00-03:00', items: input.items.map(it => ({ ...it, simples: null })) })
+    const key = returnKey({ emissionDate: '2027-01-05' })
+    expect(refusedOn(on2027(typedReturnInput()), key).fields).toEqual([S3])
+    expect(refusedOn(on2027(typedReturnInput({ refNFe: saleKey({ emissionDate: '2027-01-02' }) })), key).fields).toEqual([S3])
+    expect(refusedOn(on2027(supplierReturnInput()), key).fields).toEqual([S3])
+    expect(refusedOn(on2027(supplierReturnInput({ refNFe: supplierKey({ emissionDate: '2027-01-02' }) })), key).fields).toEqual([S3])
+    // em 2026 a chave digitada monta (o grupo não existe antes de 2027)
+    expect(() => buildNfeXml(typedReturnInput({ refNFe: returnOriginKey() }), returnKey())).not.toThrow()
+  })
+  // Gates do NFE.E8.P1: a devolução a fornecedor POR ITEM também (a origem é de terceiro, que a composição não confere) — uma linha; e o item cuja
+  // origem é de 2027 sem o grupo copiado é recusado em qualquer devolução (D-NE288: a origem de 2027 tem o grupo).
+  it('gates: devolução de 2027 do Simples a fornecedor por item → recusada; item com origem de 2027 sem o grupo → recusado', () => {
+    const S3_ITEM = `ide.tpNF: Devolução de 2027 do Simples a fornecedor: o grupo de IBS/CBS da nota de origem não está no sistema — ${OUT}`
+    const NO_COPY = `Devolução de item cuja nota de origem é de 2027 em diante, sem o grupo de IBS/CBS da origem — ${OUT}`
+    const key = returnKey({ emissionDate: '2027-01-20' })
+    const numbered = numberItems([10, 30]).items
+    const supplierPerItem = (accessKey: string): NfeInput => {
+      const base = supplierReturnInput()
+      return { ...base, dhEmi: '2027-01-20T09:00:00-03:00', refNFe: null, items: base.items.map((it, i) => ({ ...it, simples: null, origin: { accessKey, numbered: numbered[i] } })) }
+    }
+    expect(refusedOn(supplierPerItem(supplierKey({ emissionDate: '2026-11-10' })), key).fields).toEqual([S3_ITEM])
+    expect(refusedOn(supplierPerItem(supplierKey({ emissionDate: '2027-01-05' })), key).fields.sort()).toEqual([`det[1].simples: ${NO_COPY}`, `det[2].simples: ${NO_COPY}`, S3_ITEM].sort())
+    // a devolução de ENTRADA (venda própria) por item com origem de 2027 sem o grupo: só a falta da cópia
+    const { input } = returnOn([{ simples: null } as NfeItemInput, { simples: null } as NfeItemInput])
+    const own2027 = { ...input, items: input.items.map(it => ({ ...it, origin: { ...it.origin!, accessKey: saleKey({ emissionDate: '2027-01-02' }) } })) }
+    expect(refusedOn(own2027, returnKey({ emissionDate: '2027-01-05' })).fields).toEqual([`det[1].simples: ${NO_COPY}`, `det[2].simples: ${NO_COPY}`])
   })
   it('em 2027, `null` na VENDA é recusado (só a devolução de origem sem grupo pode ir sem ele)', () => {
     const s = sale2027('2027-01-15T10:15:30-03:00', { items: [saleItem(0, { simples: null }), saleItem(1, { simples: simplesFor(1) })] })

@@ -1,6 +1,6 @@
 // NFE.E5.P3 — entrada de exemplo do builder, no perfil das notas reais da D-NE242 (venda interna no PR, Simples Nacional, CSOSN 101,
 // PIS/COFINS CST 07), com VALORES INVENTADOS e o CNPJ da própria Setes. Sem `.test.ts`: fora do `testMatch`.
-import { signXml } from 'fiscal-api'
+import { cnpjCheckDigits, mod11Ascii48, signXml } from 'fiscal-api'
 import { buildAccessKey } from '../nfe/access-key'
 import { numberItems } from '../nfe/item-numbering'
 import type { NfeInput, NfeItemInput, NfeItemSimples, NfePisCofinsInput } from '../nfe/nfe-builder'
@@ -120,4 +120,46 @@ export const crt3Return = (date: string, originKey: string, over: Partial<NfeInp
     origin: { accessKey: originKey, numbered: it.origin!.numbered },
   }))
   return { input: { ...base, dhEmi: `${date}T09:00:00-03:00`, emit: { ...base.emit, CRT: '3' }, items, ...over }, key: returnKey({ emissionDate: date }) }
+}
+
+// ---- NFE.E8.P1 — a devolução a fornecedor (nota de SAÍDA), a devolução com a chave DIGITADA (`refNFe`) e a entrada que não é devolução --------
+/** O CNPJ alfanumérico do CHA-004 (`nfe-chave.json`): a base `AB12CD34EF56` com os DV do núcleo (como em `access-key.test.ts`). */
+export const ALNUM_CNPJ = `AB12CD34EF56${cnpjCheckDigits('AB12CD34EF56')}`
+/** Um fornecedor de teste (CNPJ numérico válido, de exemplo). */
+export const SUPPLIER_CNPJ = '11444777000161'
+/** A chave de uma NF-e de compra emitida pelo fornecedor (a nota de origem da devolução a fornecedor), no PR. */
+export const supplierKey = (over: { cnpj?: string; emissionDate?: string; number?: number } = {}): string =>
+  buildAccessKey({ uf: 'PR', emissionDate: over.emissionDate ?? '2026-11-10', cnpj: over.cnpj ?? SUPPLIER_CNPJ, model: '55', serie: 1, number: over.number ?? 4321, emissionType: 1, cnf: '35791357' })
+/** A mesma chave com o modelo trocado e o DV refeito (a forma passa; o modelo não é 55). */
+export const withModel = (key: string, model: string): string => { const body = `${key.slice(0, 20)}${model}${key.slice(22, 43)}`; return `${body}${mod11Ascii48(body)}` }
+/** A mesma chave com o DV errado. */
+export const withWrongDv = (key: string): string => `${key.slice(0, 43)}${(Number(key[43]) + 1) % 10}`
+const SUPPLIER_DEST = {
+  CNPJ: SUPPLIER_CNPJ, xNome: 'FORNECEDOR DE TESTE LTDA',
+  ender: { xLgr: 'Rua das Oficinas', nro: '77', xBairro: 'Cidade Industrial', cMun: '4106902', xMun: 'Curitiba', UF: 'PR', CEP: '81450000' },
+  indIEDest: '1' as const, IE: '9876543210',
+}
+/**
+ * A devolução a fornecedor (`finNFe` 4, nota de SAÍDA, CFOP 5202) de R$ 2.500,00, com a chave DIGITADA da nota de compra no cabeçalho
+ * (`refNFe`, `NFE-API#14`) e nenhum item com `origin`; sem cobrança, forma 90 com valor zero. Chave desta nota: `returnKey()`.
+ */
+export const supplierReturnInput = (over: Partial<NfeInput> = {}): NfeInput => {
+  const base = returnSaleInput()
+  return {
+    ...base, natOp: 'Devolução de compra para comercialização', tpNF: '1', refNFe: supplierKey(), dest: SUPPLIER_DEST,
+    items: base.items.map(it => ({ ...it, CFOP: '5202', origin: null })), ...over,
+  }
+}
+/** A devolução de venda própria (nota de ENTRADA) com a chave DIGITADA da venda no cabeçalho, em vez da referência por item. */
+export const typedReturnInput = (over: Partial<NfeInput> = {}): NfeInput => {
+  const base = returnSaleInput()
+  return { ...base, refNFe: returnOriginKey(), items: base.items.map(it => ({ ...it, origin: null })), ...over }
+}
+/** A nota de ENTRADA que não é devolução (`finNFe` 1, CFOP 1949 — outra entrada), do mesmo fornecedor, sem pagamento (forma 90, zero). */
+export const entryInput = (over: Partial<NfeInput> = {}): NfeInput => {
+  const base = returnSaleInput()
+  return {
+    ...base, natOp: 'Outra entrada de mercadoria', finNFe: '1', dest: SUPPLIER_DEST,
+    items: base.items.map(it => ({ ...it, CFOP: '1949', origin: null })), ...over,
+  }
 }

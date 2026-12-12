@@ -43,8 +43,10 @@ describe('G3 [FIXED] builder — o que não fecha vira RECUSA, nunca XML que o X
       tpNF: '0', finNFe: '4', installments: [], payments: [{ tPag: '90', cents: 0 }],
       items: [saleItem(0, { CFOP: '1201', origin: { accessKey: KEY, numbered: { itemId: 10, nItem } } }), saleItem(1, { CFOP: '1201', origin: { accessKey: KEY, numbered: { itemId: 30, nItem: 2 } } })],
     })
-    for (const n of [0, 991, 1.5, NaN, -1]) expect(built(ret(n))[0]).toMatch(/^det\[10\]\.origin: Valor inválido \(texto-invalido: item da nota de origem fora de 1 a 990\)/)
-    expect(built(ret(990))).toEqual([])
+    // NFE.E8.P1: a chave da origem não pode ser a desta nota — a devolução tem a sua própria chave (nº 16).
+    const own = saleKey({ number: 16, cnf: '70531942' })
+    for (const n of [0, 991, 1.5, NaN, -1]) expect(built(ret(n), own)[0]).toMatch(/^det\[10\]\.origin: Valor inválido \(texto-invalido: item da nota de origem fora de 1 a 990\)/)
+    expect(built(ret(990), own)).toEqual([])
   })
 
   it('CFOP fora do padrão do leiaute, vencimento e data de emissão inexistentes no calendário, mais de 100 formas de pagamento', () => {

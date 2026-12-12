@@ -5,7 +5,7 @@
 import { ELEMENT, attrOf, elementsOf, parseXml } from 'fiscal-api'
 import { validateMessage } from '../authority/xsd'
 import { buildNfeXml, PROC_EMI, TP_IMP, VER_PROC, type NfeInput } from '../nfe/nfe-builder'
-import { saleInput, saleItem, saleKey, signNfe, SETES_CNPJ } from './nfe-fixtures'
+import { entryInput, returnKey, saleInput, saleItem, saleKey, signNfe, SETES_CNPJ, supplierReturnInput } from './nfe-fixtures'
 
 jest.setTimeout(60_000)                                          // a 1ª validação carrega o libxml em WASM e gera o par RSA de teste
 
@@ -180,6 +180,75 @@ describe('NFE.E5.P3.T2 — campo obrigatório vazio é recusado ANTES do envio, 
   })
 })
 
+describe('NFE.E8.P1 — a nota de entrada que não é devolução e a coerência do CFOP na nota que não é venda (S2; RF-NFE-67)', () => {
+  const RKEY = returnKey()
+  const fieldsOf = (input: NfeInput, key = RKEY): string[] => {
+    const f = refused(input, key).fields
+    return f[0]?.field === '(não recusou)' ? [] : f.map(x => `${x.field}: ${x.message}`)
+  }
+  const cfop = (input: NfeInput, code: string): NfeInput => ({ ...input, items: input.items.map(it => ({ ...it, CFOP: code })) })
+  const inSp = (input: NfeInput): NfeInput => ({ ...input, dest: { ...input.dest, ender: { ...input.dest.ender, cMun: '3550308', xMun: 'São Paulo', UF: 'SP', CEP: '01001000' } } })
+
+  it('entrada que não é devolução (finNFe 1, tpNF 0, CFOP 1949) → passa no XSD local, assinada, sem NFref e sem DFeReferenciado', async () => {
+    const built = buildNfeXml(entryInput(), RKEY)
+    expect(await validateMessage('NFe', signNfe(built))).toEqual({ ok: true })
+    expect([one(built.xml, 'tpNF'), one(built.xml, 'finNFe'), one(built.xml, 'CFOP')]).toEqual(['0', '1', '1949'])
+    expect(built.xml).not.toMatch(/<NFref>|DFeReferenciado/)
+  })
+
+  it('a entrada que não é devolução leva cobrança e pagamento como a venda (não é devolução: D-NE48 não se aplica)', async () => {
+    const paid = entryInput({ installments: [{ dueDate: '2026-12-25', cents: 250000 }], payments: [{ tPag: '15', cents: 250000 }] })
+    expect(await xsd(paid, RKEY)).toEqual({ ok: true })
+  })
+
+  it('CFOP × tipo: de entrada em nota de saída (518), de saída em nota de entrada (519)', () => {
+    expect(fieldsOf(cfop(supplierReturnInput(), '1202'))).toEqual([
+      'det[1].CFOP: CFOP 1202 de entrada em nota de saída (rej. 518)', 'det[2].CFOP: CFOP 1202 de entrada em nota de saída (rej. 518)'])
+    expect(fieldsOf(cfop(entryInput(), '5949'))).toEqual([
+      'det[1].CFOP: CFOP 5949 de saída em nota de entrada (rej. 519)', 'det[2].CFOP: CFOP 5949 de saída em nota de entrada (rej. 519)'])
+  })
+
+  it('CFOP × destino: interestadual com idDest 1 (732), interna com idDest 2 (733); exterior (3 e 7) fora do release', () => {
+    expect(fieldsOf(cfop(entryInput(), '2949'))).toEqual([
+      'det[1].CFOP: CFOP 2949 de operação interestadual com idDest diferente de 2 (rej. 732)',
+      'det[2].CFOP: CFOP 2949 de operação interestadual com idDest diferente de 2 (rej. 732)'])
+    expect(fieldsOf(inSp({ ...supplierReturnInput(), idDest: '2' }))).toEqual([
+      'det[1].CFOP: CFOP 5202 de operação interna com idDest diferente de 1 (rej. 733)',
+      'det[2].CFOP: CFOP 5202 de operação interna com idDest diferente de 1 (rej. 733)'])
+    expect(fieldsOf(cfop(supplierReturnInput(), '7202'))).toEqual([
+      'det[1].CFOP: CFOP 7202 de operação com o exterior — fora-do-primeiro-release', 'det[2].CFOP: CFOP 7202 de operação com o exterior — fora-do-primeiro-release'])
+    expect(fieldsOf(cfop(entryInput(), '3949'))).toEqual([
+      'det[1].CFOP: CFOP 3949 de operação com o exterior — fora-do-primeiro-release', 'det[2].CFOP: CFOP 3949 de operação com o exterior — fora-do-primeiro-release'])
+    // coerente: interestadual com idDest 2 e o destinatário em outra UF
+    expect(fieldsOf(inSp(cfop({ ...supplierReturnInput(), idDest: '2' }, '6202')))).toEqual([])
+    expect(fieldsOf(inSp(cfop({ ...entryInput(), idDest: '2' }, '2949')))).toEqual([])
+  })
+
+  it('idDest × UF, com as condições da regra: 772 (interestadual na mesma UF, CNPJ do destinatário ≠ do emitente) e 773 (interna, sem consumidor final, outra UF)', () => {
+    expect(fieldsOf(cfop({ ...supplierReturnInput(), idDest: '2' }, '6202'))).toEqual(['ide.idDest: Operação interestadual com o destinatário na UF do emitente (rej. 772)'])
+    expect(fieldsOf(cfop({ ...entryInput(), idDest: '2' }, '2949'))).toEqual(['ide.idDest: Operação interestadual com o destinatário na UF do emitente (rej. 772)'])
+    // o destinatário é o próprio emitente (mesmo CNPJ): a 772 não se aplica
+    const self = { ...entryInput().dest, CNPJ: SETES_CNPJ }
+    expect(fieldsOf(cfop({ ...entryInput(), idDest: '2', dest: self }, '2949'))).toEqual([])
+    expect(fieldsOf(inSp(supplierReturnInput()))).toEqual(['ide.idDest: Operação interna, sem consumidor final, com o destinatário em outra UF (rej. 773)'])
+    expect(fieldsOf(inSp(entryInput()))).toEqual(['ide.idDest: Operação interna, sem consumidor final, com o destinatário em outra UF (rej. 773)'])
+    // com consumidor final, a 773 não se aplica; com o destinatário contribuinte, a 521 (I08-70) sim — fora a operação presencial sem frete
+    const R521 = 'ide.idDest: Operação interna com o destinatário contribuinte em outra UF (rej. 521)'
+    expect(fieldsOf(inSp(entryInput({ indFinal: '1' })))).toEqual([R521])
+    expect(fieldsOf(inSp(supplierReturnInput({ indFinal: '1' })))).toEqual([R521])
+    expect(fieldsOf(inSp(entryInput({ indFinal: '1', indPres: '1', transp: { modFrete: '9' } })))).toEqual([])
+    expect(fieldsOf(inSp(entryInput({ indFinal: '1', indPres: '1' })))).toEqual([R521])
+    expect(fieldsOf(inSp(entryInput({ indFinal: '1', transp: { modFrete: '9' } })))).toEqual([R521])
+    // destinatário não contribuinte: nem a 773 (consumidor final) nem a 521
+    expect(fieldsOf(inSp(entryInput({ indFinal: '1', dest: { ...entryInput().dest, indIEDest: '9', IE: null } })))).toEqual([])
+  })
+
+  it('S2: a VENDA segue sem essas conferências (o tipo e o destino saem do CFOP pela ponte) — a venda incoerente monta como antes', () => {
+    expect(fieldsOf(saleInput({ idDest: '2' }), KEY)).toEqual([])
+    expect(fieldsOf(saleInput({ items: [saleItem(0, { CFOP: '6101' }), saleItem(1)] }), KEY)).toEqual([])
+  })
+})
+
 describe('NFE.E5.P3.T2 — formato impossível, coerência com a chave e perfil fora do 1º release', () => {
   const base = saleInput()
   const fieldsOf = (input: NfeInput, key = KEY) => refused(input, key).fields.map(f => `${f.field}: ${f.message}`)
@@ -216,14 +285,19 @@ describe('NFE.E5.P3.T2 — formato impossível, coerência com a chave e perfil 
       .toEqual(['det[10].pis.vBC: Campo obrigatório vazio', 'det[10].pis.pAliq: Campo obrigatório vazio', 'det[10].pis.value: Campo obrigatório vazio'])
   })
 
-  it('fora do 1º release: regime normal, exterior, entrada que não é devolução, contingência', () => {
+  it('fora do 1º release: regime normal, exterior, contingência', () => {
     const out = (input: NfeInput, key = KEY) => fieldsOf(input, key).filter(f => f.includes('fora-do-primeiro-release'))
     // NFE.E7.P3: o CRT 3 é escrito, mas a venda de 01/07/2026 em diante segue recusada até o grupo de IBS/CBS do regime regular (NFE-API#11); o 2 e o 4 seguem fora.
     expect(out(saleInput({ emit: { ...base.emit, CRT: '3' } }))).toEqual(['emit.CRT: Regime 3 sem o grupo de IBS/CBS do regime regular (rej. 1115) — fora-do-primeiro-release'])
     expect(out(saleInput({ emit: { ...base.emit, CRT: '2' } }))).toEqual(['emit.CRT: Regime 2 — fora-do-primeiro-release'])
     expect(out(saleInput({ emit: { ...base.emit, CRT: '4' } }))).toEqual(['emit.CRT: Regime 4 — fora-do-primeiro-release'])
     expect(out(saleInput({ idDest: '3' }))).toHaveLength(1)
-    expect(out(saleInput({ tpNF: '0' }))).toEqual(['ide.tpNF: Nota de entrada que não é devolução — fora-do-primeiro-release'])
+  })
+
+  it('NFE.E8.P1: a nota de entrada que não é devolução deixou de ser "fora do release" — a venda virada em entrada cai pelo CFOP de saída (519)', () => {
+    expect(fieldsOf(saleInput({ tpNF: '0' }))).toEqual([
+      'det[10].CFOP: CFOP 5101 de saída em nota de entrada (rej. 519)', 'det[30].CFOP: CFOP 5101 de saída em nota de entrada (rej. 519)',
+    ])
   })
 
   it('destinatário: contribuinte sem IE (728), não contribuinte com CSOSN 101 (600) e sem consumidor final (696), CNPJ e CPF juntos', () => {

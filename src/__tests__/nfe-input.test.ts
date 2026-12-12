@@ -302,18 +302,19 @@ describe('NFE.E5.P6 — ponte: o que os gates mostraram que faltava', () => {
 
 describe('NFE.E5.P6 — ponte: a devolução de 2027 copia o grupo do XML da origem (D-NE288, D-NE289, S6)', () => {
   const ORIGIN_KEY = saleKey({ emissionDate: '2027-01-15' })
+  const ORIGIN_2026 = saleKey({ emissionDate: '2026-12-15' })
   const RET_KEY = saleKey({ number: 16, cnf: '70531942', emissionDate: '2027-01-05' })
   const entries = (g: boolean) => new Map([[1, { qCom: '2.0000', simples: g ? simplesFor(0) : null }], [2, { qCom: '3', simples: g ? simplesFor(1) : null }]])
-  const originsOf = (simples?: ReturnType<typeof entries>) => new Map([[originRef(4000, 0), { accessKey: ORIGIN_KEY, numbering: numberItems([10, 30]), ...(simples ? { simples } : {}) }]])
+  const originsOf = (simples?: ReturnType<typeof entries>, accessKey = ORIGIN_KEY) => new Map([[originRef(4000, 0), { accessKey, numbering: numberItems([10, 30]), ...(simples ? { simples } : {}) }]])
   const returned = (itemId: number, q: string, u: string) => item(itemId, { kind: 'Adjust', quantity: q, unitValue: u, icms: { ...item(itemId).icms, cfopId: '1201', credCalcAliq: '0.00', credExplValue: '0.00', approximateTax: '0.00' } })
-  const src = (q1: string, simples?: ReturnType<typeof entries>): NfeInputSources => sources({
+  const src = (q1: string, simples?: ReturnType<typeof entries>, accessKey = ORIGIN_KEY): NfeInputSources => sources({
     dhEmi: '2027-01-05T09:00:00-03:00', header: { ...sources().header, invoiceId: 5002, dtEmission: '2027-01-05', totalValue: q1 === '2' ? '4000.00' : '2500.00', note: null },
     items: [returned(1, q1, '1500.000000'), returned(2, '3', '333.333333')], operationNature: 'Devolução de venda de produção do estabelecimento',
     returnOrigins: [
       { itemId: 1, kind: 'Adjust', originInvoiceId: 4000, originTerminal: 0, originItemId: 10, originKind: 'Sale' },
       { itemId: 2, kind: 'Adjust', originInvoiceId: 4000, originTerminal: 0, originItemId: 30, originKind: 'Sale' },
     ],
-    origins: originsOf(simples),
+    origins: originsOf(simples, accessKey),
   })
   it('origem com o grupo, devolução da quantidade inteira → o grupo é copiado, o total soma o grupo e o XML passa no XSD', async () => {
     const input = nfeInputFromFacts(src('2', entries(true)))
@@ -323,11 +324,19 @@ describe('NFE.E5.P6 — ponte: a devolução de 2027 copia o grupo do XML da ori
     expect(await validateMessage('NFe', signNfe(built))).toEqual({ ok: true })
   })
   it('origem de 2026 (sem grupo) → a devolução de 2027 sai SEM o grupo (D-NE289), válida no XSD', async () => {
-    const input = nfeInputFromFacts(src('2', entries(false)))
+    const input = nfeInputFromFacts(src('2', entries(false), ORIGIN_2026))
     expect(input.items.map(i => i.simples)).toEqual([null, null])
     const built = buildNfeXml(input, RET_KEY)
     expect(built.xml).not.toMatch(/<(IBSCBS|IBSCBSTot|cAtivSN|gTribSN)[\s>/]/)
     expect(await validateMessage('NFe', signNfe(built))).toEqual({ ok: true })
+  })
+  it('origem de 2027 sem o grupo → a devolução é recusada pelo builder: a origem de 2027 tem o grupo (D-NE288; gates do NFE.E8.P1)', () => {
+    const input = nfeInputFromFacts(src('2', entries(false)))
+    expect(input.items.map(i => i.simples)).toEqual([null, null])
+    let fields: string[] = []
+    try { buildNfeXml(input, RET_KEY) } catch (e) { fields = (e as { fields: { field: string; message: string }[] }).fields.map(f => `${f.field}: ${f.message}`) }
+    const line = 'Devolução de item cuja nota de origem é de 2027 em diante, sem o grupo de IBS/CBS da origem — fora-do-primeiro-release'
+    expect(fields).toEqual([`det[1].simples: ${line}`, `det[2].simples: ${line}`])
   })
   it('S6: devolução PARCIAL de item que leva o grupo é recusada; parcial de item sem grupo passa', () => {
     expect(violations(src('1', entries(true)))).toEqual(['det[1].qCom: Devolução parcial de item com o grupo do Simples — fora-do-primeiro-release'])

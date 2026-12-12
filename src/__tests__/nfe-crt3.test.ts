@@ -8,7 +8,7 @@ import { validateMessage } from '../authority/xsd'
 import { numberItems } from '../nfe/item-numbering'
 import { assertLayer1, validateCandidate, type Layer1Context, type Layer1Violation } from '../nfe/layer1'
 import { buildNfeXml, IBSCBS_REGULAR_FROM, IBSCBS_REGULAR_ORIGIN_FROM, ICMS_UF_DEST_EXEMPT_CFOP, ICMS_UF_DEST_EXEMPT_CST, type NfeInput, type NfeItemInput } from '../nfe/nfe-builder'
-import { crt3Item, crt3Return, crt3Sale, saleInput, saleItem, saleKey, SETES_CNPJ, signNfe, simplesFor } from './nfe-fixtures'
+import { ALNUM_CNPJ, crt3Item, crt3Return, crt3Sale, saleInput, saleItem, saleKey, SETES_CNPJ, signNfe, simplesFor, supplierKey, supplierReturnInput } from './nfe-fixtures'
 
 jest.setTimeout(120_000)
 
@@ -152,6 +152,38 @@ describe('NFE.E7.P3 — a devolução de CRT 3 (S5): de nota anterior a 2027 sai
     s.input.items = [{ ...s.input.items[0], origin: { accessKey: 'x'.repeat(44), numbered: s.input.items[0].origin!.numbered } }, s.input.items[1]]
     expect(fieldsOf(s)).toEqual(['det[1].origin: Valor inválido (texto-invalido: chave da nota de origem fora da forma)'])
   })
+
+  // NFE.E8.P1: a trava olha também a chave DIGITADA no cabeçalho (`refNFe`) e aceita o CNPJ alfanumérico.
+  const typed = (date: string, refNFe: string): { input: NfeInput; key: string } => {
+    const s = crt3Return(date, ORIGIN_2026)
+    return { ...s, input: { ...s.input, refNFe, items: s.input.items.map(it => ({ ...it, origin: null })) } }
+  }
+  /** A devolução a fornecedor de CRT 3 (nota de SAÍDA, CFOP 5202) com a chave digitada do fornecedor de CNPJ alfanumérico. */
+  const toSupplier = (date: string, refNFe: string): { input: NfeInput; key: string } => {
+    const s = typed(date, refNFe)
+    return { ...s, input: { ...s.input, tpNF: '1', dest: { ...supplierReturnInput().dest, CNPJ: ALNUM_CNPJ }, items: s.input.items.map(it => ({ ...it, CFOP: '5202' })) } }
+  }
+
+  it('NFE.E8.P1: devolução de ENTRADA de CRT 3 com o refNFe de 2027 do nosso CNPJ → só a linha do grupo; de 12/2026 monta', () => {
+    expect(fieldsOf(typed('2027-02-15', ORIGIN_2027))).toEqual([NO_GROUP])
+    expect(fieldsOf(typed('2027-02-15', ORIGIN_2612))).toEqual([])
+  })
+
+  it('NFE.E8.P1: devolução de SAÍDA de CRT 3 com o refNFe alfanumérico de 2027 do destinatário → só a linha do grupo; de 2026 monta e passa no XSD', async () => {
+    expect(fieldsOf(toSupplier('2027-02-15', supplierKey({ cnpj: ALNUM_CNPJ, emissionDate: '2027-01-10' })))).toEqual([NO_GROUP])
+    const s2026 = toSupplier('2027-02-15', supplierKey({ cnpj: ALNUM_CNPJ, emissionDate: '2026-12-10' }))
+    expect(fieldsOf(s2026)).toEqual([])
+    expect(await validateMessage('NFe', signNfe(buildNfeXml(s2026.input, s2026.key)))).toEqual({ ok: true })
+  })
+
+  it('gate socrático: a entrada que não é devolução de CRT 3 (finNFe 1, tpNF 0) cai na mesma trava da venda, de 01/07/2026 em diante', () => {
+    const entry3 = (date: string): { input: NfeInput; key: string } => {
+      const s = crt3Sale(date)
+      return { ...s, input: { ...s.input, tpNF: '0', natOp: 'Outra entrada de mercadoria', items: s.input.items.map(it => ({ ...it, CFOP: '1949' })) } }
+    }
+    expect(fieldsOf(entry3('2026-07-01'))).toEqual([NO_GROUP])
+    expect(fieldsOf(entry3('2026-06-30'))).toEqual([])
+  })
 })
 
 describe('NFE.E7.P3 — a operação que pede o ICMSUFDest é recusada por item (NFE-API#5, RF-NFE-105, rej. 694)', () => {
@@ -193,7 +225,10 @@ describe('NFE.E7.P3 — a operação que pede o ICMSUFDest é recusada por item 
   })
 
   it('a devolução (nota de entrada) fica fora: tpNF 0', () => {
-    expect(fieldsOf(crt3Return('2026-11-24', ORIGIN_2026, interstate))).toEqual([])
+    // NFE.E8.P1: a nota que não é venda confere o CFOP com o destino (rej. 733) — a devolução interestadual leva o CFOP 2201.
+    const s = crt3Return('2026-11-24', ORIGIN_2026, interstate)
+    s.input.items = s.input.items.map(it => ({ ...it, CFOP: '2201' }))
+    expect(fieldsOf(s)).toEqual([])
   })
 
   it('o Simples (CRT 1) fica fora da regra: a mesma operação com itens de CSOSN 102 não é recusada', () => {

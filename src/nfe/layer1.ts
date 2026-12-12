@@ -71,7 +71,7 @@ export const LAYER1_RULES: readonly Layer1Rule[] = Object.freeze([
   { id: 'R11', rf: ['RF-NFE-35'], rejections: [402, 404, 587, 588], source: 'AI:4409-4419', mocVersion: MOC, owner: OWNER, ntReview: NO_NT },
   { id: 'R12', rf: ['RF-NFE-16'], rejections: [214], source: 'AI:4358', mocVersion: MOC, owner: OWNER, ntReview: NO_NT },
   { id: 'R13', rf: ['RF-NFE-56'], rejections: [871, 904, 865], source: 'AI:7884, 10283, 10355; nt-2025-001-v1-03.txt:482-490, 508-510 (YA03-10, YA03-30); D-NE48; D-NE275', mocVersion: MOC, owner: OWNER, ntReview: 'NT 2025.001 v1.03' },
-  { id: 'R14', rf: ['RF-DEV-03'], rejections: [1010, 321, 236, 316], source: 'nt-2025-002-v1-53.txt:5232-5262; D-NE219; MOC Anexo I rej. 236, 316', mocVersion: MOC, owner: OWNER, ntReview: 'NT 2025.002 v1.53' },
+  { id: 'R14', rf: ['RF-DEV-03', 'RF-DEV-05'], rejections: [1010, 321, 255, 547, 522, 524, 316, 681, 682], source: 'nt-2025-002-v1-53.txt:1974-1986 (B25-40), 5228-5272 (VC02-05, VC02-14), 5304-5328 (VC02-40, VC02-50); AI:4863-4908 (BA02-10 a BA02-50); nt-2026-002-v1-11.txt:466-499; D-NE219; NFE-API#14; NFE-API#15', mocVersion: MOC, owner: OWNER, ntReview: 'NT 2026.002 v1.11' },
   { id: 'R15', rf: ['RF-CAL-10', 'RF-NFE-105', 'RF-NFE-96'], rejections: [1115, 694, 591], source: 'nt-2025-002-v1-53.txt:2743-2771 (UB12-10); AI:7169-7255 (NA01-20); nt-2024-001-v1-20.txt:484-512 (N12a)', mocVersion: MOC, owner: OWNER, ntReview: 'NT 2025.002 v1.53' },
 ])
 
@@ -387,15 +387,36 @@ async function rulesR10(xml: string, rootName: string, c: Collector): Promise<vo
   }
 }
 
-/** Chave referenciada: 44 dígitos, DV, modelo 55 e diferente da chave da própria nota. */
-function checkRefKey(key: string | null, own: string, where: string, c: Collector): void {
-  if (key === null) { c.missing('R14', where); return }
-  if (!/^[0-9]{44}$/.test(key)) { c.add('R14', 236, where, 'Chave de acesso referenciada fora da forma (44 dígitos)'); return }
-  if (mod11Ascii48(key.slice(0, 43)) !== Number(key[43])) c.add('R14', 236, where, 'Chave de acesso referenciada com dígito verificador inválido')
+/** A forma `TChNFe` do leiaute: o CNPJ do emitente da chave (posições 7 a 20) pode ser alfanumérico (NT Conjunta 2025.001; NFE.E8.P1). */
+const TCH_NFE = /^[0-9]{6}[0-9A-Z]{12}[0-9]{26}$/
+/** Os códigos de UF do IBGE que existem. */
+const CUF_CODES: ReadonlySet<string> = new Set(Object.values(CUF))
+
+/**
+ * Chave referenciada (NFE.E8.P1): a forma `TChNFe`, o DV, o mês, o modelo 55 e diferente da chave da própria nota. No cabeçalho (`refNFe`) o DV
+ * errado é a rej. 547 (BA02-10), a UF que não existe a 522 (BA02-14), o ano antes de 06 e o mês fora de 01 a 12 a 524 (BA02-20) e a própria chave
+ * a 316 (BA02-50); no item a norma não numera (escolha nossa). A forma inválida fica sem número: a R10 a acusa pelo XSD. Não conferidos aqui (o
+ * builder os recusa pelo `assertAccessKey`; limite da ficha): o ano posterior ao corrente (524), o CNPJ ou CPF inválido dentro da chave (552), o
+ * número zero (683) e a série de emitente pessoa física. Devolve `true` quando a chave passou — só então a raiz do CNPJ dentro dela é conferida.
+ */
+function checkRefKey(key: string | null, own: string, where: string, header: boolean, c: Collector): boolean {
+  if (key === null) { c.missing('R14', where); return false }
+  if (!TCH_NFE.test(key)) { c.add('R14', null, where, 'Chave de acesso referenciada fora da forma'); return false }
+  const before = c.list.length
+  if (mod11Ascii48(key.slice(0, 43)) !== Number(key[43])) c.add('R14', header ? 547 : null, where, 'Chave de acesso referenciada com dígito verificador inválido')
+  if (!CUF_CODES.has(key.slice(0, 2))) c.add('R14', header ? 522 : null, where, 'Chave de acesso referenciada com UF que não existe')
+  if (key.slice(2, 4) < '06') c.add('R14', header ? 524 : null, where, 'Chave de acesso referenciada com ano anterior a 2006')
   // gate do NFE.E7.P3: a R15 decide pelo ano e mês da chave referenciada — mês fora de 01 a 12 não é "antes de 2027", é chave inválida
-  if (!/^(0[1-9]|1[0-2])$/.test(key.slice(4, 6))) c.add('R14', null, where, 'Chave de acesso referenciada com mês fora de 01 a 12')
+  if (!/^(0[1-9]|1[0-2])$/.test(key.slice(4, 6))) c.add('R14', header ? 524 : null, where, 'Chave de acesso referenciada com mês fora de 01 a 12')
   if (key.slice(20, 22) !== '55') c.add('R14', null, where, 'Chave referenciada de modelo diferente de 55 — fora do 1º release (escolha nossa)')
-  if (key === own) c.add('R14', 316, where, 'Chave de acesso referenciada igual à da própria nota')
+  if (key === own) c.add('R14', header ? 316 : null, where, 'Chave de acesso referenciada igual à da própria nota')
+  return c.list.length === before
+}
+
+/** O nome do primeiro elemento filho (o tipo do `NFref`: `refNFe`, `refNF`, `refNFP`, `refCTe`, `refECF`…). */
+const firstChildName = (node: XmlNode): string | null => {
+  for (let i = 0; i < node.childNodes.length; i++) if (node.childNodes[i].nodeType === ELEMENT) return short(node.childNodes[i].localName ?? node.childNodes[i].nodeName)
+  return null
 }
 
 function rulesR13R14(doc: Doc, c: Collector): void {
@@ -404,21 +425,49 @@ function rulesR13R14(doc: Doc, c: Collector): void {
   const refs = doc.dets.map(d => child(d, 'DFeReferenciado'))
   const anyRef = refs.some(r => r !== null)
   const own = (attrOf(doc.inf, 'Id') ?? '').replace(/^NFe/, '')
-  if (doc.finNFe !== '1' && doc.finNFe !== '4') c.add('R13', null, 'ide/finNFe', 'Finalidade fora do perfil do 1º release (1 venda; 4 devolução)')
+  if (doc.finNFe !== '1' && doc.finNFe !== '4') c.add('R13', null, 'ide/finNFe', 'Finalidade fora do perfil do 1º release (1 normal; 4 devolução)')
   const pag = child(doc.inf, 'pag')
   const pags = children(pag, 'detPag')
   if (doc.isReturn) {
     if (pags.length !== 1 || val(pags[0], 'tPag') !== '90') c.add('R13', 871, 'pag/detPag/tPag', 'Devolução: a forma de pagamento deve ser 90 (sem pagamento)')
     else if (centsOf(val(pags[0], 'vPag')) !== 0) c.add('R13', 904, 'pag/detPag/vPag', 'Devolução: o valor do pagamento deve ser 0.00')
+    // NFE.E8.P1 (`NFE-API#14`): a devolução referencia POR ITEM (a origem no sistema) ou no CABEÇALHO, com UM `refNFe` (a chave digitada) —
+    // nunca os dois (1010, VC02-05) e nunca nenhum (321, VC02-14). Mais de um `NFref` é a 255 (B25-40); `refNF` e `refNFP` são proibidos desde
+    // 05/10/2026 (681, 682 — NT 2026.002); outro tipo é escolha nossa, sem número.
+    // A 321 olha só o `refNFe` do cabeçalho: o `NFref` de outro tipo não a dispensa (VC02-14).
+    const headerKey = nfref.some(n => firstChildName(n) === 'refNFe')
     if (nfref.length && anyRef) c.add('R14', 1010, 'ide/NFref', 'Chave referenciada no cabeçalho e também no item')
-    else if (nfref.length) c.add('R14', null, 'ide/NFref', 'Referência só no cabeçalho — a devolução referencia por item (escolha nossa, D-NE219)')
-    else if (!anyRef) c.add('R14', 321, 'det/DFeReferenciado', 'Devolução sem nenhuma nota referenciada')
-    else refs.forEach((r, i) => { if (r === null) c.add('R14', 321, `det[${i + 1}]/DFeReferenciado`, 'Item da devolução sem a nota referenciada') })
-    refs.forEach((r, i) => { if (r !== null) checkRefKey(val(r, 'chaveAcesso'), own, `det[${i + 1}]/DFeReferenciado/chaveAcesso`, c) })
+    else if (!headerKey && !anyRef) c.add('R14', 321, 'det/DFeReferenciado', 'Devolução sem nenhuma nota referenciada')
+    else if (!headerKey) refs.forEach((r, i) => { if (r === null) c.add('R14', 321, `det[${i + 1}]/DFeReferenciado`, 'Item da devolução sem a nota referenciada') })
+    if (nfref.length > 1) c.add('R14', 255, 'ide/NFref', 'Devolução com mais de uma nota referenciada no cabeçalho')
+    // A raiz do CNPJ dentro da chave (`NFE-API#15` item 3): na devolução de SAÍDA, a do destinatário (o emitente da origem); na de ENTRADA, a do
+    // emitente desta nota (a origem é uma venda dele). Sem número: a 1194 (VC02-50) tem fonte em conflito com a NT 2026.002 (escolha nossa).
+    const tpNF = val(ide, 'tpNF')
+    const party = tpNF === '1' ? val(doc.dest, 'CNPJ') : tpNF === '0' ? val(doc.emit, 'CNPJ') : null
+    if (tpNF === '1' && party === null) c.add('R14', null, 'dest/CNPJ', 'Devolução de saída: o destinatário é o emitente da nota de origem e tem de ter CNPJ (escolha nossa)')
+    const root = party !== null && party.length === 14 ? party.slice(0, 8) : null
+    const whose = tpNF === '1' ? 'do destinatário' : 'do emitente'
+    const checkRoot = (key: string, where: string): void => {
+      if (root !== null && key.slice(6, 14) !== root) c.add('R14', null, where, `A raiz do CNPJ da chave referenciada não é a ${whose} (escolha nossa)`)
+    }
+    nfref.forEach((n, i) => {
+      const where = `ide/NFref[${i + 1}]`
+      const kind = firstChildName(n)
+      if (kind === 'refNFe') { const k = val(n, 'refNFe'); if (checkRefKey(k, own, `${where}/refNFe`, true, c)) checkRoot(k as string, `${where}/refNFe`) }
+      else if (kind === 'refNF') c.add('R14', 681, `${where}/refNF`, 'Referência a nota modelo 1 ou 1A (refNF) não é aceita')
+      else if (kind === 'refNFP') c.add('R14', 682, `${where}/refNFP`, 'Referência a nota de produtor rural (refNFP) não é aceita')
+      else c.add('R14', null, where, 'Tipo de referência fora do 1º release — só refNFe (escolha nossa)')
+    })
+    refs.forEach((r, i) => {
+      if (r === null) return
+      const where = `det[${i + 1}]/DFeReferenciado/chaveAcesso`
+      const k = val(r, 'chaveAcesso')
+      if (checkRefKey(k, own, where, false, c)) checkRoot(k as string, where)
+    })
   } else {
     if (anyRef) c.add('R14', null, 'det/DFeReferenciado', 'Nota que não é devolução com item referenciado (escolha nossa)')
-    // `NFref` de cabeçalho em venda (escolha nossa: o 1º release não referencia na venda): a chave referenciada tem de estar bem formada, ser de modelo 55 e não ser a da própria nota
-    nfref.forEach((n, i) => { const k = val(n, 'refNFe'); if (k !== null) checkRefKey(k, own, `ide/NFref[${i + 1}]/refNFe`, c) })
+    // `NFref` na nota que não é devolução (`NFE-API#14`: o 1º release só referencia na devolução): violação sem número, sem conferir a chave.
+    nfref.forEach((_n, i) => c.add('R14', null, `ide/NFref[${i + 1}]`, 'Nota referenciada numa nota que não é devolução (escolha nossa)'))
     // A forma 90 sozinha ("sem pagamento" — a nota sem parcela no financeiro, D-NE275) dispensa a soma: a 865 não se aplica ao `tPag` 90 (Exceção 2
     // da YA03-10, NT 2025.001 v1.03 L482-490); o valor da forma 90 é zero (rej. 904 — YA03-30, L508-510), sozinha ou junto de outra forma, como na
     // devolução (NFE.E8.P1, achado A1). O `tPag` 91 (pagamento posterior), da mesma regra, não é tratado aqui (achado do NFE.E8.P1 na árvore).
@@ -463,7 +512,7 @@ function rulesR15(doc: Doc, c: Collector): void {
     const dh = val(ide, 'dhEmi')
     const date = dh !== null && DH_EMI.test(dh) ? dh.slice(0, 10) : null                 // `dhEmi` fora da forma é do R2
     const keys = [...children(ide, 'NFref').map(n => val(n, 'refNFe')), ...doc.dets.map(d => val(child(d, 'DFeReferenciado'), 'chaveAcesso'))]
-    const refersFrom2027 = keys.some(k => k !== null && /^[0-9]{44}$/.test(k) && k.slice(2, 6) >= LAYER1_IBSCBS_REGULAR_ORIGIN_FROM)
+    const refersFrom2027 = keys.some(k => k !== null && TCH_NFE.test(k) && k.slice(2, 6) >= LAYER1_IBSCBS_REGULAR_ORIGIN_FROM)
     if ((doc.finNFe === '1' && date !== null && date >= LAYER1_IBSCBS_REGULAR_FROM) || (doc.finNFe === '4' && refersFrom2027)) {
       doc.dets.forEach((d, i) => {
         if (!child(child(d, 'imposto'), 'IBSCBS')) c.add('R15', 1115, `det[${i + 1}]/imposto/IBSCBS`, 'Emitente do regime normal (CRT 3): item sem o grupo de IBS/CBS')

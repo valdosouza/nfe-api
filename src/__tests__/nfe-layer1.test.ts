@@ -15,7 +15,10 @@ import {
   validateCandidate, type Layer1Context, type Layer1Violation,
 } from '../nfe/layer1'
 import { buildNfeXml, IBSCBS_REGULAR_FROM, IBSCBS_REGULAR_ORIGIN_FROM, ICMS_UF_DEST_EXEMPT_CFOP, ICMS_UF_DEST_EXEMPT_CST } from '../nfe/nfe-builder'
-import { crt3Return, returnKey, returnOriginKey, returnSaleInput, sale2027, SETES_CNPJ, saleInput, saleItem, saleKey } from './nfe-fixtures'
+import {
+  ALNUM_CNPJ, crt3Return, entryInput, returnKey, returnOriginKey, returnSaleInput, sale2027, SETES_CNPJ, saleInput, saleItem, saleKey, supplierKey, supplierReturnInput,
+  typedReturnInput,
+} from './nfe-fixtures'
 
 jest.setTimeout(120_000)
 
@@ -316,12 +319,99 @@ describe('contexto completo (NFE.E6.P1 mudança 5): o emitente é o estabelecime
     expect([rules(v), rejs(v), of(v, 'R3').map(x => x.field)]).toEqual([['R3'], [], ['emit/CNPJ']])
   })
 
-  it('NFref de cabeçalho na venda: chave da própria nota (316) e DV errado (236) acendem a R14; chave de outra nota de modelo 55 passa', async () => {
+  it('NFref de cabeçalho na venda (NFE.E8.P1, NFE-API#14): R14 sem número com qualquer chave — a própria, a de DV errado e a boa de outra nota', async () => {
     const own = /Id="NFe(\d{44})"/.exec(sale())![1]
     const withRef = (k: string): string => swap(sale(), '</verProc>', `</verProc><NFref><refNFe>${k}</refNFe></NFref>`)
-    expect(rejs(await run('R14', withRef(own)), 'R14')).toEqual([316])
-    expect(rejs(await run('R14', withRef(own.slice(0, 43) + ((Number(own[43]) + 1) % 10))), 'R14')).toEqual([236])
-    expect(of(await run('R14', withRef(returnKey())), 'R14')).toEqual([])
+    for (const k of [own, own.slice(0, 43) + ((Number(own[43]) + 1) % 10), returnKey()]) {
+      const v = await run('R14', withRef(k))
+      expect(of(v, 'R14').map(x => [x.rejection, x.field])).toEqual([[null, 'ide/NFref[1]']])
+    }
+  })
+})
+
+describe('NFE.E8.P1 — R14 com a devolução a fornecedor e a chave digitada no cabeçalho (NFE-API#14, NFE-API#15; RF-DEV-03, RF-DEV-05)', () => {
+  const KEY = returnKey()
+  const supplierRet = (over = {}): string => buildNfeXml(supplierReturnInput(over), KEY).xml
+  const typedRet = (over = {}): string => buildNfeXml(typedReturnInput(over), KEY).xml
+  const r14 = (v: Layer1Violation[]) => of(v, 'R14').map(x => [x.rejection, x.field])
+  /** A mesma chave com outro ano e mês e o DV refeito. */
+  const withAamm = (key: string, aamm: string): string => { const body = key.slice(0, 2) + aamm + key.slice(6, 43); return body + mod11Ascii48(body) }
+
+  it('os candidatos do builder — devolução de saída e de entrada com o refNFe, e a entrada que não é devolução — saem sem nenhuma violação (R10 incluída)', async () => {
+    expect(await run([], supplierRet(), RETURN)).toEqual([])
+    expect(await run([], typedRet(), RETURN)).toEqual([])
+    expect(await run([], buildNfeXml(entryInput(), KEY).xml, RETURN)).toEqual([])
+  })
+
+  it('a chave alfanumérica (CHA-004) é aceita no cabeçalho e no item; a de 2027 acende a 1115 na devolução de CRT 3 (R15)', async () => {
+    const dest = { ...supplierReturnInput().dest, CNPJ: ALNUM_CNPJ }
+    const alnum = supplierKey({ cnpj: ALNUM_CNPJ })
+    expect(await run([], supplierRet({ refNFe: alnum, dest }), RETURN)).toEqual([])
+    const perItem = supplierReturnInput({ refNFe: null, dest, items: supplierReturnInput().items.map((it, i) => ({ ...it, origin: { accessKey: alnum, numbered: returnSaleInput().items[i].origin!.numbered } })) })
+    expect(await run([], buildNfeXml(perItem, KEY).xml, RETURN)).toEqual([])
+    // CRT 3, 15/02/2027: com a chave alfanumérica de 12/2026 o builder monta; trocada pela de 01/2027, a R15 acende em cada item
+    const s = crt3Return('2027-02-15', returnOriginKey())
+    const key2612 = supplierKey({ cnpj: ALNUM_CNPJ, emissionDate: '2026-12-10' })
+    const xml = buildNfeXml({ ...s.input, tpNF: '1', refNFe: key2612, dest, items: s.input.items.map(it => ({ ...it, CFOP: '5202', origin: null })) }, s.key).xml
+    const at2027 = { ...RETURN, now: new Date('2027-02-15T09:05:00-03:00') }
+    expect(await run([], xml, at2027)).toEqual([])
+    const v = await run('R15', swap(xml, key2612, withAamm(key2612, '2701')), at2027)
+    expect(of(v, 'R15').map(x => [x.rejection, x.field])).toEqual([[1115, 'det[1]/imposto/IBSCBS'], [1115, 'det[2]/imposto/IBSCBS']])
+  })
+
+  it('gates: a UF que não existe → 522 e o ano antes de 2006 ou o mês fora de 01 a 12 → 524, no cabeçalho; no item, sem número', async () => {
+    const key = supplierKey()
+    const withUf = (k: string, uf: string): string => { const body = uf + k.slice(2, 43); return body + mod11Ascii48(body) }
+    const header = (k: string): string => swap(supplierRet(), `<refNFe>${key}</refNFe>`, `<refNFe>${k}</refNFe>`)
+    const AT = 'ide/NFref[1]/refNFe'
+    expect(r14(await run('R14', header(withUf(key, '99')), RETURN))).toEqual([[522, AT]])
+    expect(r14(await run('R14', header(withUf(key, '00')), RETURN))).toEqual([[522, AT]])
+    expect(r14(await run('R14', header(withAamm(key, '0512')), RETURN))).toEqual([[524, AT]])
+    expect(r14(await run('R14', header(withAamm(key, '2613')), RETURN))).toEqual([[524, AT]])
+    expect(r14(await run('R14', header(withAamm(key, '0500')), RETURN))).toEqual([[524, AT], [524, AT]])          // o ano e o mês
+    expect(r14(await run('R14', header(withAamm(key, '0601')), RETURN))).toEqual([])
+    // no item (a devolução de venda própria, as duas linhas com a mesma origem): sem número
+    const own = buildNfeXml(returnSaleInput(), KEY).xml
+    const origin = returnOriginKey()
+    const items = (k: string): string => own.split(origin).join(k)
+    const ITEMS = ['det[1]/DFeReferenciado/chaveAcesso', 'det[2]/DFeReferenciado/chaveAcesso']
+    expect(r14(await run('R14', items(withUf(origin, '99')), RETURN))).toEqual(ITEMS.map(f => [null, f]))
+    expect(r14(await run('R14', items(withAamm(origin, '0512')), RETURN))).toEqual(ITEMS.map(f => [null, f]))
+  })
+
+  it('no cabeçalho: DV errado → 547; a própria chave → 316; mais de um NFref → 255', async () => {
+    const k = supplierKey()
+    expect(r14(await run('R14', swap(supplierRet(), k, `${k.slice(0, 43)}${(Number(k[43]) + 1) % 10}`), RETURN))).toEqual([[547, 'ide/NFref[1]/refNFe']])
+    expect(r14(await run('R14', swap(typedRet(), returnOriginKey(), KEY), RETURN))).toEqual([[316, 'ide/NFref[1]/refNFe']])
+    const two = swap(typedRet(), '</NFref>', `</NFref><NFref><refNFe>${saleKey({ number: 99, cnf: '13572468' })}</refNFe></NFref>`)
+    expect(r14(await run('R14', two, RETURN))).toEqual([[255, 'ide/NFref']])
+  })
+
+  it('outro tipo de NFref: refNF → 681, refNFP → 682 (proibidos desde 05/10/2026); refCTe → R14 sem número (só refNFe — escolha nossa)', async () => {
+    const header = `<NFref><refNFe>${supplierKey()}</refNFe></NFref>`
+    const other = (ref: string): string => swap(supplierRet(), header, `<NFref>${ref}</NFref>`)
+    // sem `refNFe` no cabeçalho e sem item referenciado, a 321 também acende: o `NFref` de outro tipo não a dispensa (VC02-14 — gate socrático)
+    const R321: [number | null, string] = [321, 'det/DFeReferenciado']
+    expect(r14(await run('R14', other('<refNF><cUF>41</cUF><AAMM>2611</AAMM><CNPJ>11444777000161</CNPJ><mod>01</mod><serie>1</serie><nNF>1</nNF></refNF>'), RETURN))).toEqual([R321, [681, 'ide/NFref[1]/refNF']])
+    expect(r14(await run('R14', other('<refNFP><cUF>41</cUF><AAMM>2611</AAMM><CPF>52998224725</CPF><IE>ISENTO</IE><mod>04</mod><serie>0</serie><nNF>1</nNF></refNFP>'), RETURN))).toEqual([R321, [682, 'ide/NFref[1]/refNFP']])
+    expect(r14(await run('R14', other(`<refCTe>${supplierKey()}</refCTe>`), RETURN))).toEqual([R321, [null, 'ide/NFref[1]']])
+  })
+
+  it('a raiz do CNPJ da chave (sem número — a 1194 tem fonte em conflito): na saída a do destinatário, na entrada a do emitente; destinatário sem CNPJ na saída', async () => {
+    expect(r14(await run('R14', swap(supplierRet(), supplierKey(), SALE_KEY), RETURN))).toEqual([[null, 'ide/NFref[1]/refNFe']])
+    expect(r14(await run('R14', swap(typedRet(), returnOriginKey(), supplierKey()), RETURN))).toEqual([[null, 'ide/NFref[1]/refNFe']])
+    // por item: a devolução de entrada com a chave do fornecedor nos dois itens
+    expect(r14(await run('R14', ret().split(returnOriginKey()).join(supplierKey()), RETURN)))
+      .toEqual([[null, 'det[1]/DFeReferenciado/chaveAcesso'], [null, 'det[2]/DFeReferenciado/chaveAcesso']])
+    expect(r14(await run('R14', swap(supplierRet(), '<dest><CNPJ>11444777000161</CNPJ>', '<dest><CPF>52998224725</CPF>'), RETURN))).toEqual([[null, 'dest/CNPJ']])
+    // a forma primeiro: DV errado com a raiz errada é UMA violação (a 547)
+    const ours = SALE_KEY
+    expect(r14(await run('R14', swap(supplierRet(), supplierKey(), `${ours.slice(0, 43)}${(Number(ours[43]) + 1) % 10}`), RETURN))).toEqual([[547, 'ide/NFref[1]/refNFe']])
+  })
+
+  it('NFref na entrada que não é devolução → R14 sem número, sem conferir a chave', async () => {
+    const xml = swap(buildNfeXml(entryInput(), KEY).xml, '</verProc>', `</verProc><NFref><refNFe>${KEY}</refNFe></NFref>`)
+    expect(r14(await run('R14', xml, RETURN))).toEqual([[null, 'ide/NFref[1]']])
   })
 })
 
@@ -344,13 +434,12 @@ describe('R13 e R14 — devolução (rej. 871, 904, 1010, 321)', () => {
     expect([rules(v), rejs(v)]).toEqual([['R14'], [1010]])
   })
 
-  it('R14: devolução sem nenhuma referência → 321; só no cabeçalho → R14 sem número (escolha nossa)', async () => {
+  it('R14: devolução sem nenhuma referência → 321; só no cabeçalho (NFE.E8.P1, NFE-API#14) → limpa', async () => {
     const noRef = ret().replace(/<DFeReferenciado>[\s\S]*?<\/DFeReferenciado>/g, '')
     const a = await run('R14', noRef, RETURN)
     expect([rules(a), rejs(a)]).toEqual([['R14'], [321]])
     const onlyHeader = swap(noRef, '</verProc>', `</verProc><NFref><refNFe>${SALE_KEY}</refNFe></NFref>`)
-    const b = await run('R14', onlyHeader, RETURN)
-    expect([rules(b), rejs(b)]).toEqual([['R14'], []])
+    expect(await run('R14', onlyHeader, RETURN)).toEqual([])
   })
 
   it('R14: nota que não é devolução com item referenciado → R14 sem número', async () => {
@@ -521,17 +610,18 @@ describe('escapes achados pelo gate adversarial (sondas permanentes)', () => {
     expect(rejs(await run('R5', sale().replace(/(<dest><CNPJ>)[0-9]{14}/, '$111222333000182')), 'R5')).toEqual([208])
   })
 
-  it('devolução: chave referenciada igual à própria (316), com DV errado (236), fora da forma (236) e de modelo 65', async () => {
+  it('devolução, chave do ITEM igual à própria, com DV errado, fora da forma e de modelo 65: R14 sem número (no item a norma não numera — NFE.E8.P1)', async () => {
     const own = /Id="NFe(\d{44})"/.exec(ret())![1]
     const ref = /<chaveAcesso>(\d{44})<\/chaveAcesso>/.exec(ret())![1]
     const withKey = (k: string): string => ret().replace(ref, k)
-    expect(rejs(await run('R14', withKey(own), RETURN), 'R14')).toEqual([316])
+    const r14 = async (xml: string) => of(await run('R14', xml, RETURN), 'R14').map(x => [x.rejection, x.message])
+    expect(await r14(withKey(own))).toEqual([[null, 'Chave de acesso referenciada igual à da própria nota']])
     const badDv = ref.slice(0, 43) + ((Number(ref[43]) + 1) % 10)
-    expect(rejs(await run('R14', withKey(badDv), RETURN), 'R14')).toEqual([236])
-    expect(rejs(await run('R14', withKey('0'.repeat(43)), RETURN), 'R14')).toEqual([236])
+    expect(await r14(withKey(badDv))).toEqual([[null, 'Chave de acesso referenciada com dígito verificador inválido']])
+    expect(await r14(withKey('0'.repeat(43)))).toEqual([[null, 'Chave de acesso referenciada fora da forma']])
     const m65 = ref.slice(0, 20) + '65' + ref.slice(22, 43)
     const withDv = m65 + mod11Ascii48(m65)
-    expect(of(await run('R14', withKey(withDv), RETURN), 'R14').map(x => x.field).length).toBe(1)
+    expect(await r14(withKey(withDv))).toEqual([[null, 'Chave referenciada de modelo diferente de 55 — fora do 1º release (escolha nossa)']])
   })
 
   it('devolução com um item sem referência, e detPag ausente (871)', async () => {
@@ -655,7 +745,7 @@ describe('NFE.E7.P3 — R15: o que o fisco pede do regime normal e a nfe-api ain
     const header = swap(ret3(), '</verProc>', `</verProc><NFref><refNFe>${keyOf(ref, '2701')}</refNFe></NFref>`)
     expect(of(await run(['R14', 'R15'], header, RETURN), 'R15')).toEqual([ibscbs(1), ibscbs(2)])
     const broken = await run('R14', ret3().split(ref).join(`${ref.slice(0, 2)}2701${'9'.repeat(30)}`), RETURN)   // 36 dígitos
-    expect([of(broken, 'R15'), rejs(broken, 'R14')]).toEqual([[], [236, 236]])
+    expect([of(broken, 'R15'), rejs(broken, 'R14'), of(broken, 'R14').length]).toEqual([[], [], 2])
   })
 
   it('gate (M1): com o CRT 3 no perfil, o XML de CSOSN com o CRT trocado não passa limpo — 591 em cada item; o dado do Simples de 2027 também é violação', async () => {

@@ -13,7 +13,8 @@ import type { CsrtProof } from './tech-responsible'
 /**
  * A PONTE — fatos do ERP web (fonte de fatos do NFE.E5.P2) → entrada do builder, tipada pelo leiaute (NFE.E5.P3, S7 da ficha). PURA: não
  * lê banco, não sorteia, não assina. É aqui que as DERIVAÇÕES moram:
- *  - `finNFe` e `tpNF` (S10 — ninguém os grava no ERP): devolução = a nota tem elo de devolução; entrada/saída pelo 1º dígito do CFOP;
+ *  - `finNFe` e `tpNF` (S10 — ninguém os grava no ERP): devolução = a nota tem elo de devolução; entrada/saída pelo 1º dígito do CFOP; até o
+ *    NFE.E8.P2 ler a finalidade gravada pelo ERP, só a venda (saída sem elo) e a devolução de venda própria (entrada com elo) passam (NFE.E8.P1, S1);
  *    `idDest` também pelo CFOP (1/5 interna, 2/6 interestadual, 3/7 exterior);
  *  - valores do item em DECIMAL EXATO, pela mesma fórmula do faturamento (S11 — `setes-api/src/modules/billing/billing.total.ts`):
  *    `vProd` = quantidade × unitário a 2 casas (meio para cima); `vDesc` = `vProd` − (quantidade × unitário − desconto, a 2 casas);
@@ -242,6 +243,15 @@ export function nfeInputFromFacts(src: NfeInputSources): NfeInput {
   if (destinations.size > 1) v.add('ide.idDest', 'Itens com CFOP interno e interestadual na mesma nota')
   const tpNF = ([...directions][0] ?? (isReturn ? '0' : '1')) as '0' | '1'
   const idDest = ([...destinations][0] || '1') as '1' | '2' | '3'
+  // NFE.E8.P1 (S1 da ficha): o builder aceita a nota de entrada que não é devolução e a devolução de saída (a fornecedor), mas a finalidade
+  // gravada pelo ERP e a chave digitada só são lidas no NFE.E8.P2 (`NFE-API#13`, `NFE-API#14`); até lá a ponte, que deriva a finalidade do elo
+  // de devolução, não produz as duas — a entrada sem elo de devolução e a devolução com CFOP de saída são recusadas aqui.
+  if (directions.size === 1 && !isReturn && tpNF === '0') {
+    v.add('ide.tpNF', `Nota de entrada sem elo de devolução: a finalidade gravada pelo ERP é lida no NFE.E8.P2 — ${OUT_OF_FIRST_RELEASE}`)
+  }
+  if (directions.size === 1 && isReturn && tpNF === '1') {
+    v.add('ide.tpNF', `Devolução com CFOP de saída (a fornecedor): a finalidade e a chave gravadas pelo ERP são lidas no NFE.E8.P2 — ${OUT_OF_FIRST_RELEASE}`)
+  }
 
   // ---- pagamento e cobrança ---------------------------------------------------------------------------------------------------------
   const erpTotalCents = cents(v, 'total.vNF', src.header.totalValue, 'Total da nota')

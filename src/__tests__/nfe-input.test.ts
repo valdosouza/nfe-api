@@ -234,6 +234,17 @@ describe('ponte fatos → entrada: a devolução', () => {
       'det[1].origin: A nota de origem do item não tem NF-e autorizada conhecida', 'det[2].origin: A nota de origem do item não tem NF-e autorizada conhecida'])
     expect(violations(src({ returnOrigins: [src().returnOrigins[0], { ...src().returnOrigins[1], originItemId: 99 }] }))).toEqual(['det[2].origin: O item de origem não está na nota de origem'])
   })
+
+  it('NFE.E8.P1 (S1): até o NFE.E8.P2 a ponte não produz a entrada sem elo de devolução nem a devolução com CFOP de saída', () => {
+    const cfop = (it: MerchandiseItemFact, code: string): MerchandiseItemFact => ({ ...it, icms: { ...it.icms, cfopId: code } })
+    expect(violations(sources({ items: [cfop(item(10), '1949'), cfop(item(30), '1949')] })))
+      .toEqual(['ide.tpNF: Nota de entrada sem elo de devolução: a finalidade gravada pelo ERP é lida no NFE.E8.P2 — fora-do-primeiro-release'])
+    expect(violations(src({ items: src().items.map(it => cfop(it, '5202')) })))
+      .toEqual(['ide.tpNF: Devolução com CFOP de saída (a fornecedor): a finalidade e a chave gravadas pelo ERP são lidas no NFE.E8.P2 — fora-do-primeiro-release'])
+    // a venda e a devolução de venda própria seguem como antes
+    expect(violations(sources())).toEqual([])
+    expect(violations(src())).toEqual([])
+  })
 })
 
 describe('NFE.E5.P6 — ponte: o IBS/CBS do Simples de 2027 (D-NE286, D-NE288 a D-NE290)', () => {

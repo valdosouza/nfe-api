@@ -70,7 +70,7 @@ export const LAYER1_RULES: readonly Layer1Rule[] = Object.freeze([
   { id: 'R10', rf: ['RF-NFE-19'], rejections: [215], source: 'AI:4391-4393; D-NE181', mocVersion: MOC, owner: OWNER, ntReview: NO_NT },
   { id: 'R11', rf: ['RF-NFE-35'], rejections: [402, 404, 587, 588], source: 'AI:4409-4419', mocVersion: MOC, owner: OWNER, ntReview: NO_NT },
   { id: 'R12', rf: ['RF-NFE-16'], rejections: [214], source: 'AI:4358', mocVersion: MOC, owner: OWNER, ntReview: NO_NT },
-  { id: 'R13', rf: ['RF-NFE-56'], rejections: [871, 904, 865], source: 'AI:7884, 10283, 10355; D-NE48', mocVersion: MOC, owner: OWNER, ntReview: 'NT 2023.004 v1.20' },
+  { id: 'R13', rf: ['RF-NFE-56'], rejections: [871, 904, 865], source: 'AI:7884, 10283, 10355; nt-2025-001-v1-03.txt:482-490, 508-510 (YA03-10, YA03-30); D-NE48; D-NE275', mocVersion: MOC, owner: OWNER, ntReview: 'NT 2025.001 v1.03' },
   { id: 'R14', rf: ['RF-DEV-03'], rejections: [1010, 321, 236, 316], source: 'nt-2025-002-v1-53.txt:5232-5262; D-NE219; MOC Anexo I rej. 236, 316', mocVersion: MOC, owner: OWNER, ntReview: 'NT 2025.002 v1.53' },
   { id: 'R15', rf: ['RF-CAL-10', 'RF-NFE-105', 'RF-NFE-96'], rejections: [1115, 694, 591], source: 'nt-2025-002-v1-53.txt:2743-2771 (UB12-10); AI:7169-7255 (NA01-20); nt-2024-001-v1-20.txt:484-512 (N12a)', mocVersion: MOC, owner: OWNER, ntReview: 'NT 2025.002 v1.53' },
 ])
@@ -419,10 +419,15 @@ function rulesR13R14(doc: Doc, c: Collector): void {
     if (anyRef) c.add('R14', null, 'det/DFeReferenciado', 'Nota que não é devolução com item referenciado (escolha nossa)')
     // `NFref` de cabeçalho em venda (escolha nossa: o 1º release não referencia na venda): a chave referenciada tem de estar bem formada, ser de modelo 55 e não ser a da própria nota
     nfref.forEach((n, i) => { const k = val(n, 'refNFe'); if (k !== null) checkRefKey(k, own, `ide/NFref[${i + 1}]/refNFe`, c) })
+    // A forma 90 sozinha ("sem pagamento" — a nota sem parcela no financeiro, D-NE275) dispensa a soma: a 865 não se aplica ao `tPag` 90 (Exceção 2
+    // da YA03-10, NT 2025.001 v1.03 L482-490); o valor da forma 90 é zero (rej. 904 — YA03-30, L508-510), sozinha ou junto de outra forma, como na
+    // devolução (NFE.E8.P1, achado A1). O `tPag` 91 (pagamento posterior), da mesma regra, não é tratado aqui (achado do NFE.E8.P1 na árvore).
+    const onlyNoPayment = pags.length === 1 && val(pags[0], 'tPag') === '90'
+    for (const d of pags) if (val(d, 'tPag') === '90' && centsOf(val(d, 'vPag')) !== 0) c.add('R13', 904, 'pag/detPag/vPag', 'Forma 90 (sem pagamento): o valor do pagamento deve ser 0.00')
     // venda: a soma dos pagamentos (menos o troco) cobre o vNF (865); o excesso não é rejeição numerada (escolha nossa)
     const vnf = centsOf(val(child(doc.tot, 'ICMSTot'), 'vNF'))
     const paid = pags.map(d => centsOf(val(d, 'vPag')))
-    if (vnf !== null && paid.length && paid.every(v => v !== null)) {
+    if (!onlyNoPayment && vnf !== null && paid.length && paid.every(v => v !== null)) {
       const net = (paid as number[]).reduce((a, b) => a + b, 0) - (centsOf(val(pag, 'vTroco')) ?? 0)
       if (net < vnf) c.add('R13', 865, 'pag/detPag/vPag', 'Total dos pagamentos menor que o total da nota')
       else if (net > vnf) c.add('R13', null, 'pag/detPag/vPag', 'Total dos pagamentos maior que o total da nota (escolha nossa)')

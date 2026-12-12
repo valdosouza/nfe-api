@@ -547,6 +547,18 @@ describe('escapes achados pelo gate adversarial (sondas permanentes)', () => {
     expect([of(more, 'R13').length, rejs(more, 'R13')]).toEqual([1, []])
   })
 
+  // NFE.E8.P1 mudança 1 (achado A1): a forma 90 sozinha dispensa a soma (rej. 865 — Exceção 2 da YA03-10, NT 2025.001 v1.03 L482-490; D-NE275,
+  // como o builder) e tem de ter valor zero (rej. 904 — YA03-30, L508-510), também na nota que não é devolução.
+  it('nota que não é devolução com a forma 90 sozinha e valor zero: sem violação (865 não se aplica); 90 com valor → 904', async () => {
+    const none = buildNfeXml(saleInput({ installments: [], payments: [{ tPag: '90', cents: 0 }] }), SALE_KEY).xml
+    expect(await run('R13', none)).toEqual([])
+    const valued = await run('R13', swap(none, '<tPag>90</tPag><vPag>0.00</vPag>', '<tPag>90</tPag><vPag>1.00</vPag>'))
+    expect([rules(valued), rejs(valued, 'R13')]).toEqual([['R13'], [904]])
+    // gate adversarial: a forma 90 com valor junto de outra forma (a soma cobre o vNF) também é a 904 — a YA03-30 vale para cada forma
+    const mixed = await run('R13', swap(none, '<detPag><tPag>90</tPag><vPag>0.00</vPag></detPag>', '<detPag><tPag>90</tPag><vPag>1.00</vPag></detPag><detPag><tPag>01</tPag><vPag>3999.00</vPag></detPag>'))
+    expect(of(mixed, 'R13').map(x => [x.rejection, x.field])).toEqual([[904, 'pag/detPag/vPag']])
+  })
+
   it('o dhEmi fora da forma: mês 00, hora 24, dia 32 e fuso -12:00 acendem a R2; +12:00 é aceito', async () => {
     for (const bad of ['2026-00-24T10:15:30-03:00', '2026-11-24T24:15:30-03:00', '2026-11-32T10:15:30-03:00', '2026-11-24T10:15:30-12:00']) {
       expect(of(await run('R2', swap(sale(), '<dhEmi>2026-11-24T10:15:30-03:00</dhEmi>', `<dhEmi>${bad}</dhEmi>`)), 'R2').length).toBe(1)

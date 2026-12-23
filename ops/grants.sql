@@ -9,10 +9,15 @@
 --    do CONTADOR como 1º comando — 2º item da lista fechada da D-F31) exige, além de SELECT, um de DELETE / LOCK TABLES / UPDATE —
 --    conceder o MÍNIMO (`LOCK TABLES` nos schemas de cliente) se a instância da SaveInCloud for MySQL 8; conferir na F3.
 --
--- 1a. ACESSO.E1.P1 (D-AU3/D-AU12/D-AU19, 2026-11-20): a nfe-api lê a SESSÃO viva em toda rota protegida (`access.liveIdentity` do núcleo)
+-- 1a. ACESSO.E1.P1 (D-AU3/D-AU12/D-AU19, 2026-11-20): a nfe-api lê a SESSÃO viva em toda rota protegida (`access.liveIdentity`)
 --     em `setes_central.vw_user_link` — coberta pela seção 1a do nfse-api/ops/grants.sql (o MESMO usuário; nada a repetir aqui). Cerca:
---     `src/__tests__/acesso-e1-p1-sessao-viva.test.ts` (toda `setes_central.<nome>` lida pelo código da nfe-api e pelo núcleo INSTALADO tem
---     o GRANT lá). O boot confere a view (`access.assertSessionViewReadable`) — sem ela ou sem o GRANT, a nfe-api não sobe.
+--     `src/__tests__/acesso-e1-p1-sessao-viva.test.ts` (toda `setes_central.<nome>` lida pelo código da nfe-api, pelo núcleo INSTALADO e
+--     pela `auth-api/access` INSTALADA tem o SELECT lá). O boot confere a view (`access.assertSessionViewReadable`) — sem ela ou sem a
+--     permissão, a nfe-api não sobe.
+--     nfe-api:ACESSO.E1.P2 (D-AU35, D-AU40, D-AU43): a sessão viva e o veredito são lidos pela biblioteca `auth-api/access` (saiu do núcleo
+--     no 8.0.0) nas views PUBLICADAS pela auth-api. A `vw_user_link` lê o instante da credencial em `auth_api.tb_user_credential` como
+--     DEFINER: o usuário fiscal lê SÓ a view e nunca tem permissão no banco `auth_api` — nem aqui, nem comentada (cerca: a regra
+--     `authDbGrantLines` de `src/__tests__/deploy-e1-p10.test.ts`, gêmea da nfse-api). Nada novo a conceder: o mesmo usuário já lê a view.
 --
 -- 1b. DEPLOY.E1.P8 (núcleo 4.1.0, D-NE221/D-NE223): a migration 006 do NÚCLEO cria a configuração fiscal por UF (`tb_fiscal_code_type`,
 --     `tb_fiscal_code_requirement`, `tb_provider_fiscal_credential`, `tb_establishment_fiscal_credential`) no `fiscal_api`, onde o

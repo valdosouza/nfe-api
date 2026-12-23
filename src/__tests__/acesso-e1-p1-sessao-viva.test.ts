@@ -259,7 +259,14 @@ describe('ACESSO.E1.P1.T2 — o token sem `role` da auth-api (vetor de contrato)
     expect([(await get(createApp(ctx()), forged)).status]).toEqual([401])
   })
 
-  it('GRANT (D-AU12): toda `setes_central.<nome>` lida pela nfe-api e pelo núcleo INSTALADO tem o SELECT do fiscal_api — vw_user_link inclusa', () => {
+  it('ACESSO.E1.P2: o fecho do require da auth-api/access é exatamente a lista varrida, e a varredura lê o que a biblioteca lê no central', () => {
+    for (const f of AUTH_ACCESS_FILES) expect([f, fs.existsSync(f)]).toEqual([f, true])
+    expect(requireClosure(AUTH_ACCESS_FILES[0])).toEqual([...AUTH_ACCESS_FILES].sort())
+    const read = [...centralReads()].filter(([, files]) => [...files].some(f => f.includes('auth-api'))).map(([n]) => n).sort()
+    expect(read).toEqual(['tb_institution', 'vw_interface_catalog', 'vw_user_link'])
+  })
+
+  it('GRANT (D-AU12): toda `setes_central.<nome>` lida pela nfe-api, pelo núcleo e pela auth-api/access INSTALADOS tem o SELECT do fiscal_api — vw_user_link inclusa', () => {
     const grants = fs.readFileSync(GRANTS_PATH, 'utf8')
     const granted = new Set([...grants.matchAll(/^GRANT SELECT ON `setes_central`\.`(\w+)`\s+TO 'fiscal_api'@'%';/gm)].map(m => m[1]))
     const reads = centralReads()
@@ -300,11 +307,36 @@ function resolvePublishedViews(code: string): string {
   })
 }
 
-/** `setes_central.<nome>` lido pelo código de produção da nfe-api e pelo `dist` INSTALADO do núcleo — nome → arquivos. */
+// ACESSO.E1.P2 (D-AU40, D-AU43; molde: nfse-api `grants-d-au12.test.ts`): o veredito saiu do núcleo para a `auth-api/access`. A cerca lê o
+// FECHO do `require` dela no pacote INSTALADO (achado pelo `require.resolve`, nunca a pasta irmã — D-F228): o ponto de entrada, a
+// biblioteca e o erro. Não o `dist` inteiro: o resto do pacote é o SERVIÇO da auth-api, que a nfe-api não executa.
+const AUTH_ACCESS_DIST = path.join(path.dirname(require.resolve('auth-api/package.json')), 'dist')
+const AUTH_ACCESS_FILES = ['access.js', 'access/access.js', 'http/errors.js'].map(f => path.join(AUTH_ACCESS_DIST, ...f.split('/')))
+
+/** O fecho REAL dos `require` relativos a partir do ponto de entrada da `auth-api/access` (a lista acima é fixa — um `require` novo numa
+ * versão nova sairia da varredura calado; o `it` do fecho exige que as duas sejam a mesma). */
+function requireClosure(entry: string): string[] {
+  const seen = new Set<string>()
+  const visit = (f: string): void => {
+    if (seen.has(f)) return
+    seen.add(f)
+    for (const m of fs.readFileSync(f, 'utf8').matchAll(/require\(\s*['"`](\.{1,2}\/[^'"`]+)['"`]\s*\)/g)) {
+      const base = path.resolve(path.dirname(f), m[1])
+      const hit = [base, `${base}.js`, path.join(base, 'index.js')].find(c => fs.existsSync(c) && fs.statSync(c).isFile())
+      if (!hit) throw new Error(`require sem arquivo no pacote: ${m[1]} em ${f}`)
+      visit(hit)
+    }
+  }
+  visit(entry)
+  return [...seen].sort()
+}
+
+/** `setes_central.<nome>` lido pelo código de produção da nfe-api, pelo `dist` INSTALADO do núcleo e pelo fecho INSTALADO da
+ *  `auth-api/access` — nome → arquivos. */
 function centralReads(): Map<string, Set<string>> {
   const coreDist = path.join(path.dirname(require.resolve('fiscal-api/package.json')), 'dist')
   const out = new Map<string, Set<string>>()
-  for (const f of [...codeFiles(path.join(ROOT, 'src'), 'ts'), ...codeFiles(coreDist, 'js')]) {
+  for (const f of [...codeFiles(path.join(ROOT, 'src'), 'ts'), ...codeFiles(coreDist, 'js'), ...AUTH_ACCESS_FILES]) {
     for (const m of resolvePublishedViews(codeOf(f)).matchAll(/setes_central`?\.`?(\$\{|[A-Za-z_][A-Za-z0-9_]*)/g)) {
       if (!out.has(m[1])) out.set(m[1], new Set())
       out.get(m[1])!.add(path.relative(WORKSPACE, f).replace(/\\/g, '/'))

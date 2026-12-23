@@ -78,3 +78,110 @@ describe('GRANT das views publicadas ao setes-api — janela da NE-6 (DEPLOY.E1.
     }
   })
 })
+
+// nfe-api:ACESSO.E1.P2 (D-AU12, D-AU35, D-AU40; regra copiada da gêmea `nfse-api/src/__tests__/grants-d-au12.test.ts`, nfse-api:AUTH.E2.P1):
+// a sessão viva vem da `auth-api/access` pela `vw_user_link` (DEFINER sobre `auth_api.tb_user_credential`). Nenhum `.sql` de `ops/` abre o
+// banco `auth_api` a ninguém, nem dá ao usuário fiscal banco fora da lista — nem em linha comentada pronta para descomentar.
+const OPS_DIR = path.resolve(__dirname, '..', '..', 'ops')
+function opsFiles(dir = OPS_DIR): string[] {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? opsFiles(path.join(dir, e.name))
+    : [path.relative(OPS_DIR, path.join(dir, e.name)).replace(/\\/g, '/')]).sort()
+}
+
+/**
+ * nfse-api:AUTH.E2.P1 (D-AU12, D-AU35): os comandos de permissão de um texto SQL de `ops/`, por COMANDO (não por linha — gates do passo:
+ * GRANT em duas linhas, comentário de bloco antes, `#`): tira os comentários de bloco; a linha comentada que COMEÇA por GRANT/REVOKE vale
+ * como comando (neste arquivo GRANT comentado é linha pronta para descomentar); as outras linhas de comentário e o comentário de fim de
+ * linha saem; o resto é cortado em `;`.
+ */
+function permissionStatements(text: string): string[] {
+  let open = false                                              // um GRANT/REVOKE comentado ainda sem `;` continua na linha comentada seguinte
+  const lines = text.replace(/\/\*[\s\S]*?\*\//g, ' ').split(/\r?\n/).map(l => {
+    const c = /^\s*(?:--|#)\s?(.*)$/.exec(l)
+    if (c) {
+      const keep = open || /^\s*(?:GRANT|REVOKE)\b/i.test(c[1])
+      open = keep && !c[1].includes(';')
+      return keep ? c[1] : ''
+    }
+    if (open) { open = false; return ';' + l.replace(/\s(?:--|#)\s.*$/, '') }
+    return l.replace(/\s(?:--|#)\s.*$/, '')
+  })
+  return lines.join('\n').split(';').map(x => x.replace(/\s+/g, ' ').trim()).filter(x => /^(?:GRANT|REVOKE)\b/i.test(x))
+}
+
+/** O padrão de banco do MySQL (`%`, `_`, `\_`, crase) casa o nome [name]? */
+function dbPatternMatches(pattern: string, name: string): boolean {
+  const p = pattern.replace(/`/g, '')
+  if (p === '*') return true
+  let re = ''
+  for (let i = 0; i < p.length; i++) {
+    const ch = p[i]
+    if (ch === '\\' && i + 1 < p.length) { re += p[++i].replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); continue }
+    re += ch === '%' ? '.*' : ch === '_' ? '.' : ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  }
+  return new RegExp(`^${re}$`, 'i').test(name)
+}
+
+/** Os bancos em que o usuário fiscal PODE ter permissão (lista POSITIVA — D-F7, D-F53, D-AU12; a seção 1 do `ops/grants.sql`). */
+const FISCAL_USER_DBS = ['`fiscal_api`', '`setes\\_%`', '`setes_central`', '`fiscal\\_api\\_adv%`']
+
+/** Os comandos de permissão que ABREM o banco `auth_api` a alguém, ou que dão ao usuário fiscal banco fora da lista, `*.*` ou papel. */
+function authDbGrantLines(text: string): string[] {
+  const out: string[] = []
+  for (const st of permissionStatements(text)) {
+    const on = /\bON\s+(?:TABLE\s+|PROCEDURE\s+|FUNCTION\s+)?((?:`[^`]*`|[^\s.`]+))\s*\.\s*(?:`[^`]*`|[^\s]+)/i.exec(st)
+    const toFiscal = /\b(?:TO|FROM)\s+['`"]?fiscal_api['`"]?(?:\s*@|\s*[;,]|\s*$|\s)/i.test(st)
+    if (!on) {
+      if (toFiscal) out.push(`${st}   ← permissão sem ON (papel?) ao usuário fiscal`)
+      continue
+    }
+    const db = on[1]
+    if (dbPatternMatches(db, 'auth_api')) { out.push(`${st}   ← o banco ${db} casa auth_api`); continue }
+    if (toFiscal && !FISCAL_USER_DBS.includes(db)) out.push(`${st}   ← banco ${db} fora da lista do usuário fiscal`)
+  }
+  return out
+}
+
+describe('nfe-api:ACESSO.E1.P2 — o usuário fiscal lê só a view publicada pela auth-api, nunca o banco auth_api', () => {
+  it('a regra não é cega: GRANT/REVOKE no auth_api em toda grafia, curinga que o casa, *.*, papel, duas linhas, comentário antes', () => {
+    for (const bad of [
+      "GRANT SELECT ON `auth_api`.* TO 'fiscal_api'@'%';",
+      "GRANT SELECT ON auth_api.tb_user_credential TO 'fiscal_api'@'%';",
+      "-- GRANT SELECT ON `auth\\_api`.* TO 'fiscal_api'@'%';",
+      "--GRANT SELECT ON `auth_api` . `tb_user_credential` TO 'fiscal_api'@'%';",
+      "# GRANT SELECT ON `auth_api`.* TO 'fiscal_api'@'%';",
+      "  REVOKE ALL PRIVILEGES ON `AUTH_API`.* FROM 'fiscal_api'@'%';",
+      "GRANT SELECT ON `auth%`.* TO 'fiscal_api'@'%';",
+      "GRANT SELECT ON `auth\\_%`.* TO 'fiscal_api'@'%';",
+      "GRANT SELECT ON `%`.* TO 'fiscal_api'@'%';",
+      "GRANT SELECT ON *.* TO 'fiscal_api'@'%';",
+      "GRANT SELECT ON `auth_api`.* TO 'setes_api'@'%';",
+      "GRANT 'auth_reader' TO 'fiscal_api'@'%';",
+      "GRANT SELECT ON `outro_banco`.* TO 'fiscal_api'@'%';",
+      "GRANT SELECT\n  ON `auth_api`.* TO 'fiscal_api'@'%';",
+      "/* x */ GRANT SELECT ON `auth_api`.* TO 'fiscal_api'@'%';",
+      "-- GRANT SELECT\n--   ON `auth_api`.* TO 'fiscal_api'@'%';",
+    ]) expect([bad, authDbGrantLines(bad).length]).toEqual([bad, 1])
+    for (const ok of [
+      '--     credencial em `auth_api.tb_user_credential` como DEFINER: o usuário fiscal lê SÓ a view',
+      "GRANT SELECT ON `setes_central`.`vw_user_link`            TO 'fiscal_api'@'%';",
+      "GRANT SELECT ON `setes\\_%`.* TO 'fiscal_api'@'%';",
+      "GRANT ALL PRIVILEGES ON `fiscal\\_api\\_adv%`.* TO 'fiscal_api'@'%';",
+      "GRANT SELECT ON `fiscal_api`.`vw_x` TO 'setes_api'@'%';",
+      "GRANT SELECT ON `setes_central`.`vw_interface_catalog`    TO 'fiscal_api'@'%';   -- D-F240: access.licensedKeys",
+    ]) expect([ok, authDbGrantLines(ok)]).toEqual([ok, []])
+  })
+
+  it('nenhum arquivo de ops/ abre o banco auth_api, nem dá ao usuário fiscal banco fora da lista (nem em linha comentada)', () => {
+    const sql = opsFiles().filter(f => /\.sql$/i.test(f))
+    expect(sql).toContain('grants.sql')
+    const hits = sql.flatMap(f => authDbGrantLines(fs.readFileSync(path.join(OPS_DIR, f), 'utf8')).map(h => `${f}: ${h}`))
+    expect(hits).toEqual([])
+    expect(permissionStatements(GRANTS).length).toBeGreaterThanOrEqual(4)   // a leitura por comando não é cega para o próprio arquivo (as 4 vivas ao setes-api)
+  })
+
+  it('a seção 1a diz que a sessão viva é a view publicada pela auth-api e que o banco auth_api fica fora do usuário fiscal', () => {
+    expect(GRANTS).toMatch(/nfe-api:ACESSO\.E1\.P2 \(D-AU35, D-AU40, D-AU43\)/)
+    expect(GRANTS).toMatch(/nunca tem permissão no banco `auth_api`/)
+  })
+})

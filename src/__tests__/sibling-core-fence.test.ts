@@ -18,8 +18,7 @@
 // `pkg.dependencies['fiscal-api']` NÃO são violação. Esta cerca exclui a si mesma (as amostras abaixo são violações de propósito).
 //
 // nfe-api:ACESSO.E1.P2 (D-AU40, D-AU43; texto da gêmea da nfse-api, nfse-api:AUTH.E2.P1): o `access` (veredito de acesso) saiu do
-// núcleo no 8.0.0 e mora na `auth-api/access`. A 2ª
-// cerca deste arquivo (`coreAccessUses`, também pelo AST) recusa as formas de pedir o `access` ao NÚCLEO listadas no comentário dela
+// núcleo no 8.0.0 e mora na `auth-api/access`. A 2ª cerca deste arquivo (`coreAccessUses`, também pelo AST) recusa as formas de pedir o `access` ao NÚCLEO listadas no comentário dela
 // (o subpath, o import/export nomeado, o acesso e a desestruturação sobre o barril por qualquer ligação, o `import()` dinâmico e o
 // `access` na fábrica do `jest.mock` do barril). O tsc já pega o import que não existe; esta pega o dublê e o `any` que o tsc deixa
 // passar. Limite declarado: a chave variável sobre o barril e o `access` montado em execução por outro nome.

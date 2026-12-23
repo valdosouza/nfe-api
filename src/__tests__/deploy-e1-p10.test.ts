@@ -130,7 +130,8 @@ function authDbGrantLines(text: string): string[] {
   const out: string[] = []
   for (const st of permissionStatements(text)) {
     const on = /\bON\s+(?:TABLE\s+|PROCEDURE\s+|FUNCTION\s+)?((?:`[^`]*`|[^\s.`]+))\s*\.\s*(?:`[^`]*`|[^\s]+)/i.exec(st)
-    const toFiscal = /\b(?:TO|FROM)\s+['`"]?fiscal_api['`"]?(?:\s*@|\s*[;,]|\s*$|\s)/i.test(st)
+    // gate adversarial do nfe-api:ACESSO.E1.P2: o usuário fiscal em QUALQUER posição da lista de destinatários (`TO 'a'@'%', 'fiscal_api'@'%'`)
+    const toFiscal = /\b(?:TO|FROM)\s+[^;]*?['`"]?\bfiscal_api['`"]?(?:\s*@|\s*[;,]|\s*$|\s)/i.test(st)
     if (!on) {
       if (toFiscal) out.push(`${st}   ← permissão sem ON (papel?) ao usuário fiscal`)
       continue
@@ -161,6 +162,8 @@ describe('nfe-api:ACESSO.E1.P2 — o usuário fiscal lê só a view publicada pe
       "GRANT SELECT\n  ON `auth_api`.* TO 'fiscal_api'@'%';",
       "/* x */ GRANT SELECT ON `auth_api`.* TO 'fiscal_api'@'%';",
       "-- GRANT SELECT\n--   ON `auth_api`.* TO 'fiscal_api'@'%';",
+      "GRANT SELECT ON `outro_banco`.* TO 'setes_api'@'%', 'fiscal_api'@'%';",
+      "-- GRANT SELECT ON `outro_banco`.* TO `setes_api`@`%`, `fiscal_api`@`%`;",
     ]) expect([bad, authDbGrantLines(bad).length]).toEqual([bad, 1])
     for (const ok of [
       '--     credencial em `auth_api.tb_user_credential` como DEFINER: o usuário fiscal lê SÓ a view',

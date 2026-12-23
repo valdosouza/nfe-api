@@ -1,9 +1,11 @@
 import 'dotenv/config'
 import {
   logger, assertSessionInvariants, assertIssuerModelDomainEnforced, assertIssuerEnvironmentDomainEnforced, assertFamilyViewsReadable,
-  assertWithdrawnRangesViewReadable, assertIssuerViewReadable, MERCHANDISE_VOICE_READING, runMigrations, fiscalStorageRootFromEnv, access,
+  assertWithdrawnRangesViewReadable, assertIssuerViewReadable, MERCHANDISE_VOICE_READING, runMigrations, fiscalStorageRootFromEnv,
+  assertEstablishmentCertificateCnpjFormEnforced,
   assertFiscalCodeDomainsEnforced, assertRequiredProviderCodesPresent, assertNumberSequenceDomainsEnforced, assertSmtpCredentialDomainsEnforced,
 } from 'fiscal-api'
+import * as access from 'auth-api/access'                                // ACESSO.E1.P2 (D-AU40/D-AU43): a sessão viva é da auth-api desde o núcleo 8.0.0
 import { contextFromEnv } from './context'
 import { createApp } from './app'
 import { KeyProof } from './key-proof'
@@ -56,6 +58,9 @@ async function main(): Promise<void> {
   // CHECK de nome certo. DEPOIS das migrations e ANTES da conferência do CSRT (a recusa do código do fornecedor no dev não mascara a sonda) e da prova da
   // chave (que lê a tabela da 009 — o cofre tem dois donos). Esta API ainda não lê nem grava a senha: a credencial é da NFE.E6.P4.
   await assertSmtpCredentialDomainsEnforced(ctx.pool)
+  // ACESSO.E1.P2 (núcleo 6.3.0, migration 010, D-CJ4/D-CJ30; recados fiscal-api CNPJ.E3.P2 e nfse-api:DEPLOY.E1.P13): o CHECK BINÁRIO da
+  // forma do CNPJ do A1, com as outras sondas de domínio — DEPOIS das migrations e ANTES da prova da chave (molde: nfse-api `server.ts`)
+  await assertEstablishmentCertificateCnpjFormEnforced(ctx.pool)
   // DEPLOY.E1.P8 — configuração fiscal por UF (migration 006 do núcleo 4.1.0, D-NE221/D-NE223): os domínios pelo CHECK binário de nome
   // certo, e o boot RECUSA se faltar a credencial do fornecedor (o CSRT) exigida para algum (modelo × ambiente) com habilitação viva — o
   // erro diz UF, tipo, modelo e ambiente. Cadastro: `scripts/fiscal-credential.mjs` do núcleo, só pelo Valdo (D-NE226), até a tela.

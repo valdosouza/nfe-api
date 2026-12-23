@@ -17,7 +17,7 @@ describe('núcleo 5.2.0 ou posterior — o pacote instalado (DEPLOY.E1.P12, D-F2
     const [major, minor] = String(JSON.parse(fs.readFileSync(path.join(PKG_DIR, 'package.json'), 'utf8')).version).split('.').map(Number)
     expect(major > 5 || (major === 5 && minor >= 2)).toBe(true)
     const own = JSON.parse(fs.readFileSync(path.resolve(SRC, '..', 'package.json'), 'utf8'))
-    expect(own.dependencies['fiscal-api']).toMatch(/^file:vendor\/fiscal-api-5\.\d+\.\d+\.tgz$/)
+    expect(own.dependencies['fiscal-api']).toMatch(/^file:vendor\/fiscal-api-\d+\.\d+\.\d+\.tgz$/)   // ACESSO.E1.P2: o vendor vigente (8.1.0), sem cravar o 5
   })
 
   it('o barrel exporta a peça do 217, o erro de conflito e o `warm` do armazenamento', () => {

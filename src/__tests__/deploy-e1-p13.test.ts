@@ -35,7 +35,7 @@ describe('núcleo 5.3.0 — o pacote instalado (DEPLOY.E1.P13, D-F237)', () => {
     const [major, minor] = String(JSON.parse(fs.readFileSync(path.join(PKG_DIR, 'package.json'), 'utf8')).version).split('.').map(Number)
     expect(major > 5 || (major === 5 && minor >= 3)).toBe(true)
     const own = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
-    expect(own.dependencies['fiscal-api']).toMatch(/^file:vendor\/fiscal-api-5\.\d+\.\d+\.tgz$/)
+    expect(own.dependencies['fiscal-api']).toMatch(/^file:vendor\/fiscal-api-\d+\.\d+\.\d+\.tgz$/)   // ACESSO.E1.P2: o vendor vigente (8.1.0), sem cravar o 5
   })
 
   it('a migration 009 do núcleo está no pacote e cria `tb_establishment_smtp_credential`', () => {

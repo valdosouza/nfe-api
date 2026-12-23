@@ -292,7 +292,7 @@ function codeOf(file: string): string {
 }
 
 /** O núcleo monta o nome da view pela constante PUBLICADA (`setes_central.${exports.ACCESS_VIEWS.x}`): resolvida pelo pacote INSTALADO. */
-const CORE_ACCESS_VIEWS: Record<string, unknown> = jest.requireActual('fiscal-api').access.ACCESS_VIEWS
+const CORE_ACCESS_VIEWS: Record<string, unknown> = jest.requireActual('auth-api/access').ACCESS_VIEWS   // ACESSO.E1.P2: a constante é da auth-api
 function resolvePublishedViews(code: string): string {
   return code.replace(/setes_central(`?)\.(`?)\$\{exports\.ACCESS_VIEWS\.([A-Za-z_][A-Za-z0-9_]*)\}/g, (all, a, b, key: string) => {
     const name = Object.prototype.hasOwnProperty.call(CORE_ACCESS_VIEWS, key) ? CORE_ACCESS_VIEWS[key] : undefined

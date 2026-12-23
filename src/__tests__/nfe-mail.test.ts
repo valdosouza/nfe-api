@@ -31,13 +31,13 @@ jest.mock('fiscal-api', () => {
     logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
     openSmtpCredential: jest.fn(),
     erp: { ...actual.erp, orderInterface: jest.fn(), institutionZone: jest.fn() },
-    access: { ...actual.access, liveIdentity: jest.fn(), accessVerdict: jest.fn(), reachableKeys: jest.fn() },
   }
 })
+jest.mock('auth-api/access', () => ({ __esModule: true, ...jest.requireActual('auth-api/access'), liveIdentity: jest.fn(), accessVerdict: jest.fn(), reachableKeys: jest.fn() }))   // ACESSO.E1.P2: a biblioteca é da auth-api
 jest.setTimeout(60_000)
 
 const f = fiscal as unknown as Record<string, any>
-const accessM = f.access as Record<string, jest.Mock>
+const accessM = jest.requireMock('auth-api/access') as Record<string, jest.Mock>
 const erpM = f.erp as Record<string, jest.Mock>
 const xmlM = (invoicesService as unknown as Record<string, jest.Mock>).xml
 const danfeM = (invoicesService as unknown as Record<string, jest.Mock>).danfe

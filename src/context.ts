@@ -25,7 +25,7 @@ export interface AppContext {
   verifier:    ProductTokenVerifier
   corsOrigins: string[]
   /**
-   * Lê a SESSÃO viva e o PERFIL vivo em toda rota protegida (`access.liveIdentity` — ACESSO.E1.P1, D-AU3/D-AU19). SEMPRE true no
+   * Lê a SESSÃO viva e o PERFIL vivo em toda rota protegida (`access.liveIdentity` da `auth-api/access` — ACESSO.E1.P1, D-AU3/D-AU19; a biblioteca é da auth-api desde o ACESSO.E1.P2). SEMPRE true no
    * `contextFromEnv` (nenhuma variável de ambiente o desliga — teste fixa); desligado (só por override em teste) NENHUMA sessão é conferida.
    */
   checkIdentity: boolean

@@ -16,9 +16,10 @@
     "smoke:sefaz-h": "tsx --require tsconfig-paths/register scripts/smoke-sefaz-h.ts"
   },
   "dependencies": {
+    "auth-api": "file:vendor/auth-api-0.6.0.tgz",
     "dotenv": "16.6.1",
     "express": "4.22.3",
-    "fiscal-api": "file:vendor/fiscal-api-5.3.0.tgz",
+    "fiscal-api": "file:vendor/fiscal-api-8.1.0.tgz",
     "nodemailer": "6.10.1",
     "swagger-ui-express": "5.0.1",
     "xmllint-wasm": "5.3.0",

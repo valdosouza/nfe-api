@@ -26,13 +26,13 @@ jest.mock('fiscal-api', () => {
     __esModule: true, ...actual,
     logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
     erp: { ...actual.erp, orderInterface: jest.fn(), invoiceLife: jest.fn(), institutionZone: jest.fn() },
-    access: { ...actual.access, liveIdentity: jest.fn(), accessVerdict: jest.fn(), reachableKeys: jest.fn() },
   }
 })
+jest.mock('auth-api/access', () => ({ __esModule: true, ...jest.requireActual('auth-api/access'), liveIdentity: jest.fn(), accessVerdict: jest.fn(), reachableKeys: jest.fn() }))   // ACESSO.E1.P2: a biblioteca é da auth-api
 jest.setTimeout(60_000)
 
 const erpM = fiscal.erp as unknown as Record<string, jest.Mock>
-const accessM = fiscal.access as unknown as Record<string, jest.Mock>
+const accessM = jest.requireMock('auth-api/access') as Record<string, jest.Mock>
 const svc = service as unknown as Record<string, jest.Mock>
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
 const privPem = privateKey.export({ type: 'pkcs8', format: 'pem' }) as string

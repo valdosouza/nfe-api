@@ -23,8 +23,8 @@ describe('núcleo 5.0.0 ou posterior — o pacote instalado (DEPLOY.E1.P9, D-F23
     const [major] = String(JSON.parse(fs.readFileSync(path.join(PKG_DIR, 'package.json'), 'utf8')).version).split('.').map(Number)
     expect(major >= 5).toBe(true)
     const own = JSON.parse(fs.readFileSync(path.resolve(SRC, '..', 'package.json'), 'utf8'))
-    expect(own.dependencies['fiscal-api']).toMatch(/^file:vendor\/fiscal-api-5\.\d+\.\d+\.tgz$/)
-    expect(fs.readdirSync(path.resolve(SRC, '..', 'vendor')).filter(f => f.endsWith('.tgz'))).toEqual([own.dependencies['fiscal-api'].replace('file:vendor/', '')])
+    expect(own.dependencies['fiscal-api']).toMatch(/^file:vendor\/fiscal-api-\d+\.\d+\.\d+\.tgz$/)   // ACESSO.E1.P2: o vendor vigente (8.1.0), sem cravar o 5
+    expect(fs.readdirSync(path.resolve(SRC, '..', 'vendor')).filter(f => /^fiscal-api-.*\.tgz$/.test(f))).toEqual([own.dependencies['fiscal-api'].replace('file:vendor/', '')])   // só os do núcleo: a auth-api tem o .tgz dela ao lado (ACESSO.E1.P2)
   })
 
   it('a migration 007 do núcleo (view da habilitação — D-NE170) está no pacote, e o boot aplica o núcleo ANTES da família', () => {

@@ -25,7 +25,7 @@ import { testA1 } from './test-a1'
 
 jest.mock('fiscal-api', () => {
   const actual = jest.requireActual('fiscal-api')
-  return { __esModule: true, ...actual, logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() }, emitterView: jest.fn(), access: { ...actual.access, liveIdentity: jest.fn() } }
+  return { __esModule: true, ...actual, logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() }, emitterView: jest.fn() }   // ACESSO.E1.P2: sem `access:` — o `checkIdentity` daqui é false e a biblioteca saiu do núcleo
 })
 jest.mock('../facts/merchandise-facts', () => ({ ...jest.requireActual('../facts/merchandise-facts'), readEmitter: jest.fn() }))
 jest.setTimeout(60_000)

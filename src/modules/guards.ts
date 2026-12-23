@@ -1,4 +1,5 @@
-import { HttpError, ErrorCodes, InstitutionPayload, InvoiceRef, isAdmin, erp, access } from 'fiscal-api'
+import { HttpError, ErrorCodes, InstitutionPayload, InvoiceRef, isAdmin, erp } from 'fiscal-api'
+import * as access from 'auth-api/access'                                // ACESSO.E1.P2 (D-AU40/D-AU43): a biblioteca do veredito é da auth-api
 import type { AppContext } from '../context'
 
 /**
@@ -12,7 +13,7 @@ import type { AppContext } from '../context'
 
 /**
  * Emitente (A1 + habilitação) é ato do ADMIN do estabelecimento (adminGuard do produto) — pelo PERFIL VIVO (ACESSO.E1.P1, D-AU3/D-AU19):
- * o `role` que `isAdmin` lê é o que o [check] do `productAuth` (`access.liveIdentity`, em `app.ts`) pôs no payload; o do token nunca chega
+ * o `role` que `isAdmin` lê é o que o [check] do `productAuth` (`access.liveIdentity` da `auth-api/access`, em `app.ts`) pôs no payload; o do token nunca chega
  * aqui (o verificador entrega `role: ''` desde o núcleo 3.0.0 — sem a sessão viva, ninguém é admin).
  */
 export function requireAdmin(inst: InstitutionPayload): void {

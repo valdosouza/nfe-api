@@ -27,15 +27,15 @@ jest.mock('fiscal-api', () => {
     logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
     emitterView: jest.fn(), writeIssuer: jest.fn(), deleteIssuer: jest.fn(), uploadCertificate: jest.fn(), deleteCertificate: jest.fn(),
     erp: { ...actual.erp, establishmentCnpj: jest.fn(), establishmentCnpjFact: jest.fn() },
-    // ACESSO.E1.P1: a sessão viva é a do núcleo (provada com o `liveIdentity` REAL em `acesso-e1-p1-sessao-viva.test.ts`); aqui ela dá o
-    // PERFIL VIVO pelo usuário (7 = admin, 8 = user) — o `role` do token nunca decide
-    access: { ...actual.access, liveIdentity: jest.fn() },
   }
 })
+// ACESSO.E1.P1/P2: a sessão viva é a da `auth-api/access` (provada com o `liveIdentity` REAL em `acesso-e1-p1-sessao-viva.test.ts`); aqui ela dá o
+// PERFIL VIVO pelo usuário (7 = admin, 8 = user) — o `role` do token nunca decide
+jest.mock('auth-api/access', () => ({ __esModule: true, ...jest.requireActual('auth-api/access'), liveIdentity: jest.fn() }))
 
 const core = fiscal as unknown as Record<string, jest.Mock>
 const erpM = fiscal.erp as unknown as Record<string, jest.Mock>
-const accessM = fiscal.access as unknown as Record<string, jest.Mock>
+const accessM = jest.requireMock('auth-api/access') as Record<string, jest.Mock>
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
 const privPem = privateKey.export({ type: 'pkcs8', format: 'pem' }) as string
 const pubPem = publicKey.export({ type: 'spki', format: 'pem' }) as string
@@ -78,7 +78,7 @@ describe('autenticação — JWT do produto (D-F13)', () => {
     expect(core.emitterView).not.toHaveBeenCalled()
   })
   it('ACESSO.E1.P1: a sessão viva decide — revogada → 401 SESSION_REVOKED; o [check] recebe o payload SEM `role` e o `iat` do token', async () => {
-    accessM.liveIdentity.mockRejectedValueOnce(new fiscal.HttpError(401, 'x', undefined, fiscal.ErrorCodes.SESSION_REVOKED))
+    accessM.liveIdentity.mockRejectedValueOnce(Object.assign(new Error('x'), { name: 'HttpError', statusCode: 401, code: fiscal.ErrorCodes.SESSION_REVOKED }))   // a FORMA do erro da auth-api (D-AU44), não a classe do núcleo
     const r = await request(createApp(ctx())).get('/v1/emitter').set('Authorization', `Bearer ${token({ role: 'admin' })}`)
     expect([r.status, r.body.code]).toEqual([401, 'SESSION_REVOKED'])
     expect(core.emitterView).not.toHaveBeenCalled()
